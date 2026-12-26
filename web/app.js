@@ -1,0 +1,287 @@
+// The page: controls, loading, timings and "Compare all".
+import { drawChart, removeChart } from './chart.js';
+import { METRICS, formatBytes, formatCount, formatMS } from './lib/format.js';
+import { apiURL, checkDates, dataDates, presetDates, presets, readSelection, writeSelection } from './lib/range.js';
+import { breakGaps } from './lib/series.js';
+import { PARTS, medianRun, roundParts, runOrder, splitLoad, versusRaw } from './lib/timing.js';
+
+const MODES = { raw: 'Raw rows', daily: 'Daily arrays', lttb: 'Daily arrays + LTTB' };
+const ROUNDS = 5;
+
+const $ = (id) => document.getElementById(id);
+
+let info; // the reply of /api/info
+let selection; // server, metric, mode, range, from, to
+let controller = new AbortController(); // cancels the work in progress
+
+// startWork cancels whatever is running and returns the signal for new work.
+function startWork() {
+  controller.abort();
+  controller = new AbortController();
+  return controller.signal;
+}
+
+// request fetches a URL and returns the reply as text.
+async function request(url, signal) {
+  let response;
+  let text;
+  try {
+    response = await fetch(url, { signal, cache: 'no-store' });
+    text = await response.text();
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new Error('Cannot reach the API. Check that "go run ./cmd/api" is running.');
+  }
+  if (!response.ok) {
+    let message = `The API answered with status ${response.status}.`;
+    try {
+      message = JSON.parse(text).error ?? message;
+    } catch { /* not JSON: keep the status */ }
+    throw new Error(message.charAt(0).toUpperCase() + message.slice(1));
+  }
+  return text;
+}
+
+// painted resolves after the browser has put the latest changes on screen:
+// the next animation frame, then one task later.
+const painted = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
+
+// loadAndDraw loads one mode, draws it and times it.
+async function loadAndDraw(mode, signal) {
+  const url = apiURL(selection, mode);
+  // A hidden tab does not paint, so a time measured there would be wrong.
+  let hidden = document.hidden;
+  const noteHidden = () => { hidden ||= document.hidden; };
+  document.addEventListener('visibilitychange', noteHidden);
+  try {
+    performance.clearResourceTimings(); // the browser keeps only a limited number
+    const start = performance.now();
+    const text = await request(url, signal);
+    const reply = JSON.parse(text);
+    const parsed = performance.now();
+
+    const data = breakGaps(reply.times, reply.values, info.dataset.interval_seconds, mode);
+    if (reply.times.length > 0) drawChart($('chart'), data, selection.metric);
+    else removeChart();
+    await painted();
+    const end = performance.now();
+    signal.throwIfAborted();
+
+    // Resource Timing knows how many bytes the body had.
+    const entry = performance.getEntriesByName(new URL(url, location.href).href).at(-1);
+    return {
+      ...splitLoad({ start, parsed, painted: end }, reply.stats),
+      stats: reply.stats,
+      bytes: entry?.encodedBodySize,
+      hidden,
+    };
+  } finally {
+    document.removeEventListener('visibilitychange', noteHidden);
+  }
+}
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+// partList shows each timing part with its colour and name.
+function partList(times, keys) {
+  return keys.map(({ key, label }) => {
+    const item = element('div', undefined, `part ${key}`);
+    item.append(element('dt', label), element('dd', times ? formatMS(times[key]) : '–'));
+    return item;
+  });
+}
+
+function showTimings(run) {
+  const times = run && !run.hidden ? roundParts(run) : null;
+  const items = partList(times, [...PARTS, { key: 'total', label: 'Total' }]);
+  const facts = [
+    ['Rows read', run && formatCount(run.stats.rows_read)],
+    ['Points sent', run && formatCount(run.stats.points_sent)],
+    ['Download size', run && (run.bytes === undefined ? 'not reported' : formatBytes(run.bytes))],
+  ].map(([label, value]) => {
+    const item = element('div');
+    item.append(element('dt', label), element('dd', value ?? '–'));
+    return item;
+  });
+  $('timings').replaceChildren(...items);
+  $('facts').replaceChildren(...facts);
+}
+
+// load shows the selected mode.
+async function load() {
+  const signal = startWork();
+  $('chart-status').textContent = 'Loading…';
+  $('chart').setAttribute('aria-busy', 'true');
+  try {
+    const run = await loadAndDraw(selection.mode, signal);
+    showTimings(run);
+    if (run.stats.points_sent === 0) $('chart-status').textContent = 'No readings in this range.';
+    else if (run.hidden) $('chart-status').textContent = 'Loaded. Not timed, because the tab was hidden.';
+    else $('chart-status').textContent = `Loaded in ${formatMS(roundParts(run).total)}.`;
+  } catch (error) {
+    if (signal.aborted) return; // newer work has taken over
+    removeChart();
+    showTimings(null);
+    $('chart-status').textContent = error.message;
+  }
+  $('chart').removeAttribute('aria-busy');
+}
+
+// showResults draws one row per mode: a stacked bar and the numbers behind it.
+// medians is empty before a comparison.
+function showResults(medians) {
+  const longest = medians && Math.max(...Object.values(medians).map((run) => run.total));
+  const rows = Object.entries(MODES).map(([mode, name]) => {
+    const row = element('li');
+    const bar = element('div', undefined, 'bar');
+    bar.setAttribute('aria-hidden', 'true'); // the numbers below say the same
+    const times = medians && roundParts(medians[mode]);
+    let total = 'not measured';
+    if (times) {
+      total = formatMS(times.total);
+      if (mode !== 'raw') total += `, ${versusRaw(medians.raw.total, medians[mode].total)}`;
+      for (const { key } of PARTS) {
+        const segment = element('span', undefined, key);
+        segment.style.width = `${(100 * times[key]) / longest}%`;
+        bar.append(segment);
+      }
+    }
+    const numbers = element('dl', undefined, 'parts');
+    if (times) numbers.append(...partList(times, PARTS));
+    row.append(element('span', name, 'name'), element('span', total, 'total'), bar, numbers);
+    return row;
+  });
+  $('results').replaceChildren(...rows);
+}
+
+function setComparing(comparing) {
+  $('controls').disabled = comparing;
+  $('modes').disabled = comparing;
+  $('compare').disabled = comparing;
+  $('retry').disabled = comparing;
+  $('cancel').hidden = !comparing;
+}
+
+// compareAll runs the modes one at a time, never in parallel: first one
+// unmeasured warm-up each, then ROUNDS measured rounds.
+async function compareAll() {
+  const signal = startWork();
+  const modes = Object.keys(MODES);
+  const order = [...modes, ...runOrder(modes, ROUNDS)];
+  const runs = Object.fromEntries(modes.map((mode) => [mode, []]));
+  const status = $('compare-status');
+  setComparing(true);
+  $('cancel').focus();
+  showResults(null);
+  $('chart-status').textContent = 'Comparing. The chart shows each run.';
+  try {
+    for (const [i, mode] of order.entries()) {
+      const warmUp = i < modes.length;
+      status.textContent = `Run ${i + 1} of ${order.length}: ${MODES[mode]}${warmUp ? ' (warm-up)' : ''}`;
+      const run = await loadAndDraw(mode, signal);
+      if (run.stats.points_sent === 0) throw new Error('There are no readings in this range.');
+      if (run.hidden) throw new Error('The tab was hidden. Keep it visible while comparing.');
+      if (!warmUp) runs[mode].push(run);
+    }
+    showResults(Object.fromEntries(modes.map((mode) => [mode, medianRun(runs[mode])])));
+    status.textContent = `Done. ${ROUNDS} measured runs per mode, after one warm-up each. Each bar is the run with the median total.`;
+  } catch (error) {
+    status.textContent = signal.aborted ? 'Cancelled. No results.' : `Stopped. ${error.message}`;
+  }
+  setComparing(false);
+  $('compare').focus();
+  load(); // show the selected mode again
+}
+
+// showSelection puts the selection into the controls and the URL.
+function showSelection() {
+  $('server').value = selection.server;
+  $('metric').value = selection.metric;
+  $('from').value = selection.from;
+  $('to').value = selection.to;
+  for (const button of $('ranges').children) {
+    button.setAttribute('aria-pressed', String(button.value === selection.range));
+  }
+  document.querySelector(`input[name="mode"][value="${selection.mode}"]`).checked = true;
+  history.replaceState(null, '', writeSelection(selection));
+}
+
+// change applies a new selection. Old comparison results no longer match when
+// the data they were measured on changes.
+function change(next, { newData = true } = {}) {
+  selection = { ...selection, ...next };
+  showSelection();
+  if (newData) {
+    showResults(null);
+    $('compare-status').textContent = 'Not compared yet for this selection.';
+  }
+  load();
+}
+
+function changeDates() {
+  const from = $('from').value;
+  const to = $('to').value;
+  const problem = checkDates(from, to, info.dataset);
+  $('date-error').textContent = problem;
+  if (!problem) change({ range: 'custom', from, to });
+}
+
+function setUpControls() {
+  $('server').replaceChildren(...info.servers.map((s) => new Option(s.name, s.id)));
+  $('metric').replaceChildren(...Object.entries(METRICS).map(
+    ([key, { label, unit }]) => new Option(`${label} (${unit})`, key),
+  ));
+  $('ranges').replaceChildren(...presets(info.dataset).map(({ value, label }) => {
+    const button = element('button', label);
+    button.type = 'button';
+    button.value = value;
+    button.addEventListener('click', () => {
+      $('date-error').textContent = '';
+      change({ range: value, ...presetDates(value, info.dataset) });
+    });
+    return button;
+  }));
+  const { first, last } = dataDates(info.dataset);
+  for (const input of [$('from'), $('to')]) {
+    input.min = first;
+    input.max = last;
+    input.addEventListener('change', changeDates);
+  }
+  $('server').addEventListener('change', (e) => change({ server: e.target.value }));
+  $('metric').addEventListener('change', (e) => change({ metric: e.target.value }));
+  $('modes').addEventListener('change', (e) => change({ mode: e.target.value }, { newData: false }));
+  $('compare').addEventListener('click', compareAll);
+  $('cancel').addEventListener('click', () => controller.abort());
+}
+
+// start loads the dataset description, then the chart. "Try again" repeats it.
+async function start() {
+  const signal = startWork();
+  $('retry').hidden = true;
+  $('chart-status').textContent = 'Loading…';
+  try {
+    info = JSON.parse(await request('/api/info', signal));
+  } catch (error) {
+    $('chart-status').textContent = error.message;
+    $('retry').hidden = false;
+    return;
+  }
+  setUpControls();
+  selection = readSelection(location.search, info.servers, info.dataset);
+  $('controls').disabled = false;
+  $('modes').disabled = false;
+  $('compare').disabled = false;
+  $('compare-status').textContent = 'Not compared yet.';
+  showSelection();
+  load();
+}
+
+$('retry').addEventListener('click', start);
+showResults(null);
+showTimings(null);
+start();

@@ -23,6 +23,7 @@ func newRouter(pool *pgxpool.Pool) *gin.Engine {
 	api := &api{pool}
 	router.GET("/api/info", api.info)
 	router.GET("/api/metrics", api.metrics)
+	addPage(router)
 	return router
 }
 
@@ -100,6 +101,8 @@ func (a *api) info(c *gin.Context) {
 }
 
 func (a *api) metrics(c *gin.Context) {
+	// Every load must reach the server, or the page would time a cached reply.
+	c.Header("Cache-Control", "no-store")
 	p, err := parseParams(c.Query)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})

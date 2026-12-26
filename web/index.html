@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Why is this dashboard slow?</title>
+  <link rel="icon" href="favicon.svg">
+  <link rel="stylesheet" href="vendor/uplot/uPlot.min.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="vendor/uplot/uPlot.iife.min.js" defer></script>
+  <script src="app.js" type="module"></script>
+</head>
+<body>
+  <main>
+    <h1>Why is this dashboard slow?</h1>
+    <p>The same chart loaded in different ways, to see what makes dashboards slow. The data is generated, not from real servers.</p>
+
+    <fieldset id="controls" class="controls" disabled>
+      <legend class="hidden">What to show</legend>
+      <label>Server <select id="server"></select></label>
+      <label>Metric <select id="metric"></select></label>
+      <div id="ranges" class="ranges" role="group" aria-label="Range"></div>
+      <label>From (UTC) <input type="date" id="from"></label>
+      <label>To, included <input type="date" id="to"></label>
+      <p id="date-error" class="error" aria-live="polite"></p>
+    </fieldset>
+
+    <section aria-labelledby="compare-title">
+      <div class="heading">
+        <h2 id="compare-title">Which way is faster?</h2>
+        <button type="button" id="compare" class="primary" disabled>Compare all</button>
+        <button type="button" id="cancel" hidden>Cancel</button>
+      </div>
+      <p id="compare-status" class="note" aria-live="polite"></p>
+      <ol id="results" class="results"></ol>
+    </section>
+
+    <section aria-labelledby="chart-title">
+      <div class="heading">
+        <h2 id="chart-title">Chart</h2>
+        <fieldset id="modes" class="modes" disabled>
+          <legend class="hidden">How to load it</legend>
+          <label><input type="radio" name="mode" value="raw"><span>Raw rows</span></label>
+          <label><input type="radio" name="mode" value="daily"><span>Daily arrays</span></label>
+          <label><input type="radio" name="mode" value="lttb"><span>Daily arrays + LTTB</span></label>
+        </fieldset>
+      </div>
+      <p class="note"><span id="chart-status" role="status"></span>
+        <button type="button" id="retry" hidden>Try again</button></p>
+      <div id="chart"></div>
+      <h3 class="hidden">Timings of the last load</h3>
+      <dl id="timings" class="parts"></dl>
+      <dl id="facts" class="parts"></dl>
+    </section>
+  </main>
+  <noscript>This page needs JavaScript.</noscript>
+</body>
+</html>
