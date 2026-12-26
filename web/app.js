@@ -102,6 +102,8 @@ function partList(times, keys) {
   });
 }
 
+const formatMemory = (mode) => `${Math.round(MEMORY_MB[mode])} MB`;
+
 function showTimings(run) {
   const times = run && !run.hidden ? roundParts(run) : null;
   const items = partList(times, [...(run ? partsOf(run.mode) : PARTS), { key: 'total', label: 'Total' }]);
@@ -109,13 +111,16 @@ function showTimings(run) {
     ['Rows read', run && formatCount(run.stats.rows_read)],
     ['Points sent', run && formatCount(run.stats.points_sent)],
     ['Download size', run && (run.bytes === undefined ? 'not reported' : formatBytes(run.bytes))],
-  ].map(([label, value]) => {
+  ];
+  // The saved test loaded 30 days, so it says nothing about other ranges.
+  if (selection?.range === '30') facts.push(['Saved memory test, 10 users', formatMemory(run?.mode ?? selection.mode)]);
+  const factItems = facts.map(([label, value]) => {
     const item = element('div');
     item.append(element('dt', label), element('dd', value ?? '–'));
     return item;
   });
   $('timings').replaceChildren(...items);
-  $('facts').replaceChildren(...facts);
+  $('facts').replaceChildren(...factItems);
 }
 
 // load shows the selected mode.
@@ -175,7 +180,7 @@ function showMemory() {
     const segment = element('span', undefined, 'memory');
     segment.style.width = `${(100 * MEMORY_MB[mode]) / most}%`;
     bar.append(segment);
-    row.append(element('span', name, 'name'), element('span', `${Math.round(MEMORY_MB[mode])} MB`, 'total'), bar);
+    row.append(element('span', name, 'name'), element('span', formatMemory(mode), 'total'), bar);
     return row;
   }));
 }
