@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 388" width="800" height="388" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<text x="24" y="34" fill="#1b1f24" font-size="21" font-weight="600">Peak API memory with 10 users</text>
+<text x="24" y="57" fill="#57606a" font-size="14">Each loads 30 days. An idle API uses about 16 MB. Shorter is better.</text>
+<text x="184" y="92" text-anchor="end" fill="#1b1f24" font-size="14">Raw rows</text>
+<rect x="196" y="77" width="420.0" height="20" fill="#8c959f"/>
+<text x="625.0" y="92" fill="#1b1f24" font-size="14">575 MB</text>
+<text x="184" y="119" text-anchor="end" fill="#1b1f24" font-size="14">Daily arrays</text>
+<rect x="196" y="104" width="408.5" height="20" fill="#9dbfe3"/>
+<text x="613.5" y="119" fill="#1b1f24" font-size="14">559 MB</text>
+<text x="184" y="146" text-anchor="end" fill="#1b1f24" font-size="14">Daily arrays + LTTB</text>
+<rect x="196" y="131" width="181.0" height="20" fill="#5b8fc7"/>
+<text x="386.0" y="146" fill="#1b1f24" font-size="14">248 MB</text>
+<text x="184" y="173" text-anchor="end" fill="#1b1f24" font-size="14">+ Streaming</text>
+<rect x="196" y="158" width="22.0" height="20" fill="#336aab"/>
+<text x="227.0" y="173" fill="#1b1f24" font-size="14">30 MB</text>
+<text x="184" y="200" text-anchor="end" fill="#1b1f24" font-size="14">+ Packed bytes</text>
+<rect x="196" y="185" width="18.9" height="20" fill="#163f78"/>
+<text x="223.9" y="200" fill="#1b1f24" font-size="14" font-weight="600">26 MB</text>
+<path d="M24 224H776" stroke="#d0d7de"/>
+<text x="24" y="256" fill="#1b1f24" font-size="21" font-weight="600">Storage for 30 days</text>
+<text x="24" y="279" fill="#57606a" font-size="14">50 servers and three metrics, indexes included. Shorter is better.</text>
+<text x="184" y="314" text-anchor="end" fill="#1b1f24" font-size="14">Raw rows</text>
+<rect x="196" y="299" width="420.0" height="20" fill="#8c959f"/>
+<text x="625.0" y="314" fill="#1b1f24" font-size="14">2,059 MB</text>
+<text x="184" y="341" text-anchor="end" fill="#1b1f24" font-size="14">Daily arrays</text>
+<rect x="196" y="326" width="64.7" height="20" fill="#5b8fc7"/>
+<text x="269.7" y="341" fill="#1b1f24" font-size="14">317 MB</text>
+<text x="184" y="368" text-anchor="end" fill="#1b1f24" font-size="14">Packed bytes</text>
+<rect x="196" y="353" width="32.6" height="20" fill="#163f78"/>
+<text x="237.6" y="368" fill="#1b1f24" font-size="14" font-weight="600">160 MB</text>
+</svg>

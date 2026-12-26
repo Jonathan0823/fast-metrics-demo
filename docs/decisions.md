@@ -9,3 +9,5 @@
 | Timestamps | Worked out from array position | No need to store them | Needs a fixed interval; gaps must be NULL |
 | Query plans | Planned for the real dates every time (`plan_cache_mode=force_custom_plan`) | A reused plan made the 30-day raw query about twice as slow, which would make the comparison unfair | A little planning time per query |
 | Raw table | Index on (server_id, recorded_at), rows stored in arrival order | A fair slow version | Larger on disk |
+| Streaming LTTB | Groups are equal parts of the time range | The number of points isn't known until the end | Picked points can differ a little from normal LTTB |
+| Packed table | 2-byte whole numbers in a `bytea`, uncompressed | PostgreSQL sends it without converting each value, and it takes half the space | Hard to use in SQL, and values are rounded to 0.01 (response time to 0.1) |
