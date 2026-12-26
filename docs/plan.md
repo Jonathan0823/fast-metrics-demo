@@ -13,8 +13,8 @@ A small case study of what makes dashboards slow and how to fix it. It uses gene
 
 1. Database and data generator
 2. Gin API: `GET /api/metrics?server=1&metric=cpu&from=...&to=...&mode=raw`
-3. One page with a chart (uPlot), pickers and timings (current)
-4. Benchmark on 90 days
+3. One page with a chart (uPlot), pickers and timings
+4. Benchmark on 30 days (current)
 5. README and video
 
 The one-minute summary is added only after modes 1-3 are measured.

@@ -4,7 +4,41 @@ This isn't a Grafana replacement. It's a small case study of what makes dashboar
 
 It uses generated server-monitoring data (CPU, memory, response time) in plain PostgreSQL. The plan is in [docs/plan.md](docs/plan.md) and the decisions are in [docs/decisions.md](docs/decisions.md).
 
-So far steps 1 to 3 exist: the database tables, a data generator, the daily array table, an HTTP API and a page with a chart.
+So far steps 1 to 4 exist: the database tables, a data generator, the daily array table, an HTTP API, a page with a chart and a benchmark command.
+
+## Results
+
+One server's CPU chart over HTTP, from 30 days of data: 25.8 million raw rows, or 1,500 daily rows. The tables use 2.1 GB and 317 MB, indexes included.
+
+### Last 1 day
+
+| Mode | Rows read | Points sent | Download size | Database (median) | Total (median) | Total (95th percentile) | vs raw |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Raw rows | 17,160 | 17,160 | 354.1 kB | 9.8 ms | 13.0 ms | 14.7 ms | - |
+| Daily arrays | 1 | 17,160 | 354.1 kB | 1.7 ms | 4.9 ms | 5.8 ms | 2.6× faster than raw |
+| Daily arrays + LTTB | 1 | 1,000 | 20.8 kB | 1.6 ms | 3.0 ms | 3.6 ms | 4.3× faster than raw |
+
+### Last 7 days
+
+| Mode | Rows read | Points sent | Download size | Database (median) | Total (median) | Total (95th percentile) | vs raw |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Raw rows | 120,330 | 120,330 | 2.49 MB | 112.6 ms | 128.3 ms | 135.0 ms | - |
+| Daily arrays | 7 | 120,330 | 2.49 MB | 6.3 ms | 22.5 ms | 25.4 ms | 5.7× faster than raw |
+| Daily arrays + LTTB | 7 | 1,000 | 20.8 kB | 6.4 ms | 8.5 ms | 10.1 ms | 15× faster than raw |
+
+### Last 30 days
+
+| Mode | Rows read | Points sent | Download size | Database (median) | Total (median) | Total (95th percentile) | vs raw |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Raw rows | 515,789 | 515,789 | 10.66 MB | 627.8 ms | 691.2 ms | 719.9 ms | - |
+| Daily arrays | 30 | 515,789 | 10.66 MB | 24.1 ms | 85.5 ms | 92.6 ms | 8.1× faster than raw |
+| Daily arrays + LTTB | 30 | 1,000 | 20.6 kB | 24.5 ms | 28.3 ms | 32.2 ms | 24× faster than raw |
+
+**Why raw is slow even with an index.** Rows are stored in the order they arrive, so one server's readings are spread over almost the whole table. The index says where they are, but PostgreSQL still has to visit nearly every block. The daily table keeps a server's day together.
+
+**What each step does.** Daily arrays cut the database time. LTTB cuts the download. For one day of data the difference is only about 10 ms, so it matters most for long ranges.
+
+**How it was measured.** 5 servers, 20 runs each per mode and range, after 3 warm-ups, one request at a time. API, database and benchmark on one machine: Intel Core i5-12400F, WSL2 with 8 GB of memory, PostgreSQL 17.11 with 128 MB `shared_buffers` and 4 MB `work_mem`. There is no real network in between, and drawing the chart is not included. Your numbers will differ.
 
 ## What you need
 
@@ -96,6 +130,37 @@ The timings are measured in your browser, from the start of the request until th
 A load is not timed if the tab is hidden, because a hidden tab does not paint.
 
 **Gaps.** The API leaves missing readings out. In the raw and daily modes the line breaks where two points are more than 1.5 intervals apart. LTTB points are unevenly spaced, so a long distance between two of them does not prove a gap: in that mode no breaks are added, and a missing stretch is drawn as a straight line.
+
+## Benchmark
+
+The results use 30 days of data. This replaces the data that is there:
+
+```sh
+go run ./cmd/generate -reset -days 30
+```
+
+With the API running, in a second terminal:
+
+```sh
+go run ./cmd/bench > results.md
+```
+
+The tables, one per range, go to standard output and the progress to standard error. Ctrl+C stops it without printing a table.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-url` | `http://127.0.0.1:8080` | The running API |
+| `-runs` | 20 | Measured runs per server, mode and range |
+| `-warmup` | 3 | Unmeasured runs of each mode before them |
+| `-servers` | 5 | Servers to measure, spread evenly over all of them |
+| `-days` | `1,7,30` | Ranges, each ending where the data ends |
+| `-metric` | `cpu` | `cpu`, `memory` or `response_ms` |
+
+It sends one request at a time over a reused connection, without compression, and rotates which mode goes first. Once per server and range it checks that raw and daily return the same points. Any failed request stops it.
+
+**Measured:** the time from just before a request is sent until the whole reply has been read, and the database time the API reports. The medians and 95th percentiles (nearest rank) are over the runs of all measured servers.
+
+**Not measured:** reading the JSON and drawing the chart; the page measures those. Warm-ups and repeat runs benefit from caching, so this is not the time of a first load from disk.
 
 ## Tables
 

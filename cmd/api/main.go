@@ -29,7 +29,15 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := pgxpool.New(ctx, store.URL())
+	config, err := pgxpool.ParseConfig(store.URL())
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	// Plan every query for its real dates. After a few runs PostgreSQL may
+	// otherwise reuse one plan for all ranges, which expects far too few rows
+	// for a long range and makes the raw mode slower than it should be.
+	config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_custom_plan"
+	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
