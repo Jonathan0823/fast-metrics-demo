@@ -50,6 +50,52 @@ One server's CPU chart over HTTP, from 30 days of data: 25.8 million raw rows, o
 
 **How it was measured.** 5 servers, 20 runs each per mode and range, after 3 warm-ups, one request at a time. API, database and benchmark on one machine: Intel Core i5-12400F, WSL2 with 8 GB of memory, PostgreSQL 17.11 with 128 MB `shared_buffers` and 4 MB `work_mem`. There is no real network in between, and drawing the chart is not included. Your numbers will differ.
 
+## How it works
+
+The same readings are stored twice: once as raw rows, and once packed into one row per server per day. Each mode takes a different path to the same chart. The numbers are for one server over 30 days.
+
+```mermaid
+flowchart TD
+    raw[("readings<br/>one row per reading")]
+    daily[("readings_daily<br/>one row per server per day")]
+    raw -->|"packed once per day"| daily
+    raw -->|"Raw rows<br/>reads about 516,000 rows"| all["Send every point<br/>10.7 MB"]
+    daily -->|"Daily arrays<br/>reads 30 rows"| all
+    daily -->|"Daily arrays + LTTB<br/>reads 30 rows"| lttb["LTTB keeps 1,000 points<br/>21 kB"]
+    all --> chart["Chart in the browser"]
+    lttb --> chart
+```
+
+### 1. Pack a day into one row
+
+Readings come every 5 seconds, so a value's position in the array gives its time. A missing reading is stored as `NULL`. Without it, every later value would move to the wrong time.
+
+```mermaid
+flowchart LR
+    rows["<b>readings</b>, one row each<br/>00:00:00, CPU 21<br/>00:00:05, CPU 23<br/>00:00:10, missing<br/>00:00:15, CPU 22"]
+    row["<b>readings_daily</b>, one row<br/>21, 23, NULL, 22, ...<br/>17,280 positions per day"]
+    rows --> row
+```
+
+No reading is lost in this step. PostgreSQL just has far fewer rows to find.
+
+### 2. Keep only the points that shape the line
+
+A chart is only about 1,000 pixels wide, so it can't show 516,000 separate points. LTTB (Largest-Triangle-Three-Buckets) picks 1,000 real readings that keep the line's shape.
+
+```mermaid
+flowchart TD
+    split["Keep the first and last points<br/>Split the rest into 998 groups"]
+    triangle["In each group, make a triangle from:<br/>the last point kept,<br/>each point in this group,<br/>the average of the next group"]
+    pick["Keep the point with<br/>the biggest triangle"]
+    done["1,000 points, ready to draw"]
+    split --> triangle --> pick
+    pick -->|"next group"| triangle
+    pick -->|"no groups left"| done
+```
+
+A big triangle means the line changes a lot at that point, so spikes tend to survive. Plain averaging would flatten them.
+
 ## What you need
 
 - Go (the version in `go.mod` or newer)
