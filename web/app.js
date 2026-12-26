@@ -8,6 +8,11 @@ import { PARTS, medianRun, partsOf, roundParts, runOrder, splitLoad, versusRaw }
 const MODES = { raw: 'Raw rows', daily: 'Daily arrays', lttb: 'Daily arrays + LTTB', stream: '+ Streaming', packed: '+ Packed bytes' };
 const ROUNDS = 5;
 
+// Peak memory of the API in MB with 10 users, 30 days: the results in the
+// README, from cmd/resources. A live number would mislead, because Go keeps
+// memory from earlier loads.
+const MEMORY_MB = { raw: 574.7, daily: 559.0, lttb: 247.6, stream: 30.1, packed: 25.9 };
+
 const $ = (id) => document.getElementById(id);
 
 let info; // the reply of /api/info
@@ -160,6 +165,21 @@ function showResults(medians) {
   $('results').replaceChildren(...rows);
 }
 
+// showMemory draws the saved memory results, one bar per mode.
+function showMemory() {
+  const most = Math.max(...Object.values(MEMORY_MB));
+  $('memory').replaceChildren(...Object.entries(MODES).map(([mode, name]) => {
+    const row = element('li');
+    const bar = element('div', undefined, 'bar');
+    bar.setAttribute('aria-hidden', 'true'); // the number says the same
+    const segment = element('span', undefined, 'memory');
+    segment.style.width = `${(100 * MEMORY_MB[mode]) / most}%`;
+    bar.append(segment);
+    row.append(element('span', name, 'name'), element('span', `${Math.round(MEMORY_MB[mode])} MB`, 'total'), bar);
+    return row;
+  }));
+}
+
 function setComparing(comparing) {
   $('controls').disabled = comparing;
   $('modes').disabled = comparing;
@@ -285,4 +305,5 @@ async function start() {
 $('retry').addEventListener('click', start);
 showResults(null);
 showTimings(null);
+showMemory();
 start();

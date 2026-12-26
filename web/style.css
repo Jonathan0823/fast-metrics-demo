@@ -96,6 +96,7 @@ button[aria-pressed="true"] { text-decoration: underline; }
 .bar .lttb { background: var(--lttb); }
 .bar .transfer { background: var(--transfer); }
 .bar .draw { background: var(--draw); }
+.bar .memory { background: var(--accent); }
 .results .parts { grid-area: numbers; }
 
 @keyframes grow { from { transform: scaleX(0); } }

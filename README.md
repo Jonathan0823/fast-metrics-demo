@@ -268,6 +268,8 @@ The timings are measured in your browser, from the start of the request until th
 
 A load is not timed if the tab is hidden, because a hidden tab does not paint.
 
+The memory bars at the bottom are not live. They are the 10-user results from [above](#results), because Go keeps memory from earlier loads and a live number would mix the modes up. If you measure again, update `MEMORY_MB` in [web/app.js](web/app.js).
+
 **Gaps.** The API leaves missing readings out. In the raw and daily modes the line breaks where two points are more than 1.5 intervals apart. LTTB points are unevenly spaced, so a long distance between two of them does not prove a gap: in the LTTB, streaming and packed modes no breaks are added, and a missing stretch is drawn as a straight line.
 
 ## Benchmark
