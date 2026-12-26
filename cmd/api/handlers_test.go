@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -153,6 +154,40 @@ func TestModes(t *testing.T) {
 						t.Fatalf("%s: lttb is not an ordered subset of raw", tc.name)
 					}
 				}
+				// stream and packed read the same readings as daily and send some
+				// of them, or all of them for a short range. packed values are
+				// rounded, so they are only within half a step.
+				half := 0.005
+				if metric == "response_ms" {
+					half = 0.05
+				}
+				for _, mode := range []struct {
+					name      string
+					tolerance float64
+				}{{"stream", 0}, {"packed", half + 1e-4}} {
+					res := fetch(server, metric, tc.from, tc.to, mode.name)
+					if res.Stats.PointsRead != daily.Stats.PointsRead || res.Stats.RowsRead != daily.Stats.RowsRead {
+						t.Fatalf("%s: %s read %+v, daily %+v", tc.name, mode.name, res.Stats, daily.Stats)
+					}
+					n := len(res.Times)
+					if n > lttbPoints || n > len(daily.Times) || len(daily.Times) > 0 && (n == 0 ||
+						res.Times[0] != daily.Times[0] || res.Times[n-1] != daily.Times[len(daily.Times)-1]) {
+						t.Fatalf("%s: %s sent %d of %d points, or lost an end", tc.name, mode.name, n, len(daily.Times))
+					}
+					if len(daily.Times) <= lttbPoints && n != len(daily.Times) {
+						t.Fatalf("%s: %s sent %d of only %d points", tc.name, mode.name, n, len(daily.Times))
+					}
+					for i, at := range res.Times {
+						j, found := slices.BinarySearch(daily.Times, at)
+						if !found || math.Abs(float64(daily.Values[j])-float64(res.Values[i])) > mode.tolerance ||
+							i > 0 && at <= res.Times[i-1] {
+							t.Fatalf("%s: %s is not an ordered subset of daily", tc.name, mode.name)
+						}
+					}
+				}
+				if tc.name == "partial days" && len(daily.Times) <= lttbPoints {
+					t.Fatalf("only %d points, so partial days were not downsampled", len(daily.Times))
+				}
 				if tc.name == "full range" {
 					gaps = gaps || len(raw.Times) < cfg.Slots()
 					if len(raw.Times) <= lttbPoints {
@@ -164,5 +199,16 @@ func TestModes(t *testing.T) {
 	}
 	if !gaps {
 		t.Fatal("test data has no gaps")
+	}
+
+	// Without packed rows, or without the table, packed mode says what to run.
+	for _, statement := range []string{"TRUNCATE readings_packed", "DROP TABLE readings_packed"} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+		rec := get(router, metricsPath("1", "cpu", "2026-11-28T00:00:00Z", "2026-11-29T00:00:00Z", "packed"))
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "go run ./cmd/generate -pack") {
+			t.Fatalf("after %s: got %d %s", statement, rec.Code, rec.Body)
+		}
 	}
 }

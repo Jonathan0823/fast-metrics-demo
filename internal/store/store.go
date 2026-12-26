@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/Jonathan0823/fast-metrics-demo/internal/generator"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 //go:embed schema.sql
@@ -19,13 +21,13 @@ var schema string
 var ErrHasData = errors.New("the database already has data; run again with -reset to replace it")
 
 // Table names are unqualified, so the connection's search_path picks the schema.
-var tables = []string{"servers", "readings", "readings_daily", "dataset"}
+var tables = []string{"servers", "readings", "readings_daily", "readings_packed", "dataset"}
 
-// Run creates the tables, loads the readings and builds the daily arrays.
-// Progress goes to out. With reset, the four tables are dropped first.
+// Run creates the tables, loads the readings and builds the daily and packed
+// arrays. Progress goes to out. With reset, the tables are dropped first.
 func Run(ctx context.Context, conn *pgx.Conn, cfg generator.Config, reset bool, out io.Writer) error {
 	if reset {
-		if _, err := conn.Exec(ctx, "DROP TABLE IF EXISTS servers, readings, readings_daily, dataset"); err != nil {
+		if _, err := conn.Exec(ctx, "DROP TABLE IF EXISTS "+strings.Join(tables, ", ")); err != nil {
 			return fmt.Errorf("reset: %w", err)
 		}
 	}
@@ -48,6 +50,7 @@ func Run(ctx context.Context, conn *pgx.Conn, cfg generator.Config, reset bool, 
 				"ANALYZE readings")
 		}},
 		{"daily arrays and analyze", func() error { return rollup(ctx, conn, cfg, out) }},
+		{"packed arrays and analyze", func() error { return pack(ctx, conn, cfg.Start, cfg.End(), out) }},
 	}
 	total := time.Now()
 	for _, stage := range stages {
@@ -150,6 +153,80 @@ func rollup(ctx context.Context, conn *pgx.Conn, cfg generator.Config, out io.Wr
 		fmt.Fprintf(out, "  day %d/%d (%s)\n", i+1, cfg.Days, from.Format(time.DateOnly))
 	}
 	return exec(ctx, conn, "ANALYZE readings_daily")
+}
+
+// packDay builds one day of readings_packed. A value that does not fit fails the
+// cast to int2. -32768 means missing, so a reading that would round to it is
+// pushed out of range too.
+const packDay = `
+INSERT INTO readings_packed (server_id, day, cpu, memory, response_ms)
+SELECT d.server_id, d.day,
+       string_agg(int2send(coalesce(CASE v.cpu WHEN -32768 THEN -32769 ELSE v.cpu END, -32768)::int2), ''::bytea ORDER BY u.slot),
+       string_agg(int2send(coalesce(CASE v.memory WHEN -32768 THEN -32769 ELSE v.memory END, -32768)::int2), ''::bytea ORDER BY u.slot),
+       string_agg(int2send(coalesce(CASE v.response_ms WHEN -32768 THEN -32769 ELSE v.response_ms END, -32768)::int2), ''::bytea ORDER BY u.slot)
+FROM readings_daily d
+CROSS JOIN LATERAL unnest(d.cpu, d.memory, d.response_ms) WITH ORDINALITY AS u(cpu, memory, response_ms, slot)
+CROSS JOIN LATERAL (SELECT round(u.cpu::float8 * 100) AS cpu,
+                           round(u.memory::float8 * 100) AS memory,
+                           round(u.response_ms::float8 * 10) AS response_ms) v
+WHERE d.day = $1
+GROUP BY d.server_id, d.day`
+
+// database is a connection or a transaction.
+type database interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// pack fills readings_packed from readings_daily for the days in [start, end).
+func pack(ctx context.Context, db database, start, end time.Time, out io.Writer) error {
+	days := int(end.Sub(start) / (24 * time.Hour))
+	for i := range days {
+		day := start.UTC().AddDate(0, 0, i)
+		if _, err := db.Exec(ctx, packDay, day); err != nil {
+			return fmt.Errorf("%s: %w", day.Format(time.DateOnly), err)
+		}
+		fmt.Fprintf(out, "  day %d/%d (%s)\n", i+1, days, day.Format(time.DateOnly))
+	}
+	_, err := db.Exec(ctx, "ANALYZE readings_packed")
+	return err
+}
+
+var errNoDataset = errors.New("there is no finished dataset to pack; run generate without -pack first")
+
+// Pack rebuilds only readings_packed from the existing readings_daily, in one
+// transaction, so a failure leaves what was there before.
+func Pack(ctx context.Context, conn *pgx.Conn, out io.Writer) error {
+	start := time.Now()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) // does nothing after Commit
+
+	var from, to time.Time
+	err = tx.QueryRow(ctx, "SELECT start_at, end_at FROM dataset").Scan(&from, &to)
+	var pgErr *pgconn.PgError
+	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &pgErr) && pgErr.Code == "42P01" { // no such table
+		return errNoDataset
+	}
+	if err != nil {
+		return fmt.Errorf("dataset: %w", err)
+	}
+	// The other tables exist, so this only creates readings_packed if needed.
+	if _, err := tx.Exec(ctx, schema); err != nil {
+		return fmt.Errorf("schema: %w", err)
+	}
+	if _, err := tx.Exec(ctx, "TRUNCATE readings_packed"); err != nil {
+		return err
+	}
+	if err := pack(ctx, tx, from, to, out); err != nil {
+		return fmt.Errorf("pack: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "packed in %s\n", time.Since(start).Round(time.Millisecond))
+	return report(ctx, conn, out)
 }
 
 // report prints row counts and sizes. "table" includes TOAST, where PostgreSQL

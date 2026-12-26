@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// lttbPoints is the most points the lttb mode sends.
+// lttbPoints is the most points the lttb, stream and packed modes send.
 const lttbPoints = 1000
 
 func newRouter(pool *pgxpool.Pool) *gin.Engine {
@@ -32,7 +32,7 @@ type api struct {
 }
 
 type stats struct {
-	QueryMS    float64 `json:"query_ms"`   // query, receive and decode
+	QueryMS    float64 `json:"query_ms"`   // query, receive and decode; also LTTB in stream and packed modes
 	ProcessMS  float64 `json:"process_ms"` // LTTB
 	RowsRead   int     `json:"rows_read"`
 	PointsRead int     `json:"points_read"` // readings in the range
@@ -65,8 +65,8 @@ func parseParams(get func(string) string) (p metricsParams, err error) {
 		return p, errors.New("metric must be cpu, memory or response_ms")
 	}
 	p.mode = get("mode")
-	if p.mode != "raw" && p.mode != "daily" && p.mode != "lttb" {
-		return p, errors.New("mode must be raw, daily or lttb")
+	if p.mode != "raw" && p.mode != "daily" && p.mode != "lttb" && p.mode != "stream" && p.mode != "packed" {
+		return p, errors.New("mode must be raw, daily, lttb, stream or packed")
 	}
 
 	for _, field := range []struct {
@@ -141,23 +141,32 @@ func (a *api) read(ctx context.Context, p metricsParams) (metricsResponse, error
 	}
 
 	points := []lttb.Point{}
-	rows := 0
+	rows, read := 0, 0
 	start := time.Now()
 	if p.from.Before(p.to) { // false if the range is outside the data
 		// PostgreSQL keeps microseconds. Rounding up selects the same readings.
 		p.from, p.to = ceilMicro(p.from), ceilMicro(p.to)
 		interval := time.Duration(data.IntervalSeconds) * time.Second
-		if p.mode == "raw" {
+		switch p.mode {
+		case "raw":
 			points, rows, err = readRaw(ctx, a.pool, p, interval)
-		} else {
+			read = len(points)
+		// In stream and packed modes, reading and LTTB are interleaved, so
+		// query_ms covers both and process_ms stays 0.
+		case "stream":
+			points, rows, read, err = readStream(ctx, a.pool, p, interval, queries[p.metric].daily, decodeReals)
+		case "packed":
+			points, rows, read, err = readPacked(ctx, a.pool, p, interval)
+		default:
 			points, rows, err = readDaily(ctx, a.pool, p, interval)
+			read = len(points)
 		}
 		if err != nil {
 			return res, err
 		}
 	}
 	res.Mode = p.mode
-	res.Stats = stats{QueryMS: millis(time.Since(start)), RowsRead: rows, PointsRead: len(points)}
+	res.Stats = stats{QueryMS: millis(time.Since(start)), RowsRead: rows, PointsRead: read}
 
 	if p.mode == "lttb" {
 		start = time.Now()
@@ -179,7 +188,7 @@ func fail(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, errUnknownServer):
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-	case errors.Is(err, errNoData):
+	case errors.Is(err, errNoData), errors.Is(err, errNotPacked):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
 	default:
 		log.Printf("%s: %v", c.Request.URL.Path, err)

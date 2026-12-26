@@ -27,7 +27,7 @@ func main() {
 }
 
 func run(args []string) error {
-	cfg, reset, err := parseFlags(args, os.Stderr)
+	cfg, reset, pack, err := parseFlags(args, os.Stderr)
 	if err != nil {
 		return err
 	}
@@ -38,13 +38,16 @@ func run(args []string) error {
 	}
 	defer conn.Close(ctx)
 
+	if pack {
+		return store.Pack(ctx, conn, os.Stdout)
+	}
 	fmt.Printf("%d servers, %d days, every %s, seed %d, %s to %s (UTC, end excluded)\n",
 		cfg.Servers, cfg.Days, cfg.Interval, cfg.Seed,
 		cfg.Start.Format(time.DateOnly), cfg.End().Format(time.DateOnly))
 	return store.Run(ctx, conn, cfg, reset, os.Stdout)
 }
 
-func parseFlags(args []string, output io.Writer) (cfg generator.Config, reset bool, err error) {
+func parseFlags(args []string, output io.Writer) (cfg generator.Config, reset, pack bool, err error) {
 	flags := flag.NewFlagSet("generate", flag.ContinueOnError)
 	flags.SetOutput(output)
 	days := flags.Int("days", 7, "number of days")
@@ -53,14 +56,17 @@ func parseFlags(args []string, output io.Writer) (cfg generator.Config, reset bo
 	seed := flags.Int64("seed", 1, "random seed")
 	end := flags.String("end", "2026-12-01", "UTC date where the data stops (excluded)")
 	flags.BoolVar(&reset, "reset", false, "drop this project's tables first")
+	flags.BoolVar(&pack, "pack", false, "only rebuild readings_packed from the existing daily arrays")
 	if err := flags.Parse(args); err != nil {
-		return cfg, false, err
+		return cfg, false, false, err
 	}
 
 	endDate, dateErr := time.Parse(time.DateOnly, *end) // parses as UTC
 	switch {
 	case flags.NArg() > 0:
 		err = fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	case pack && reset:
+		err = errors.New("-pack cannot be combined with -reset")
 	case *days <= 0:
 		err = errors.New("-days must be positive")
 	case *servers <= 0:
@@ -73,7 +79,7 @@ func parseFlags(args []string, output io.Writer) (cfg generator.Config, reset bo
 		err = fmt.Errorf("-end must be a date like 2026-12-01: %w", dateErr)
 	}
 	if err != nil {
-		return cfg, false, err
+		return cfg, false, false, err
 	}
 	return generator.Config{
 		Start:    endDate.AddDate(0, 0, -*days),
@@ -81,5 +87,5 @@ func parseFlags(args []string, output io.Writer) (cfg generator.Config, reset bo
 		Interval: *interval,
 		Servers:  *servers,
 		Seed:     *seed,
-	}, reset, nil
+	}, reset, pack, nil
 }

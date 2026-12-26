@@ -34,7 +34,10 @@ func TestPercentile(t *testing.T) {
 }
 
 func TestRotateAndSpread(t *testing.T) {
-	for round, want := range []string{"raw daily lttb", "daily lttb raw", "lttb raw daily", "raw daily lttb"} {
+	for round, want := range []string{
+		"raw daily lttb stream packed", "daily lttb stream packed raw", "lttb stream packed raw daily",
+		"stream packed raw daily lttb", "packed raw daily lttb stream", "raw daily lttb stream packed",
+	} {
 		if got := strings.Join(rotate(modes, round), " "); got != want {
 			t.Errorf("round %d: got %s, want %s", round, got, want)
 		}
@@ -132,13 +135,14 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"servers [1 3]", "4 servers, 30 days", "## Last 1 day\n", "## Last 30 days\n",
-		"| raw | 17,280 | 1,000 |", "| lttb |", "| 2.5 ms |"} {
+		"| raw | 17,280 | 1,000 |", "| lttb |", "| stream |", "| packed |", "| 2.5 ms |"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
 	// Per server and range: the check, one warm-up round, then rotating rounds.
-	want := []string{"raw", "daily", "raw", "daily", "lttb", "raw", "daily", "lttb", "daily", "lttb", "raw"}
+	want := []string{"raw", "daily", "raw", "daily", "lttb", "stream", "packed",
+		"raw", "daily", "lttb", "stream", "packed", "daily", "lttb", "stream", "packed", "raw"}
 	if len(api.requests) != 2*2*len(want) {
 		t.Fatalf("got %d requests", len(api.requests))
 	}

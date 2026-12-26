@@ -3,9 +3,9 @@ import { drawChart, removeChart } from './chart.js';
 import { METRICS, formatBytes, formatCount, formatMS } from './lib/format.js';
 import { apiURL, checkDates, dataDates, presetDates, presets, readSelection, writeSelection } from './lib/range.js';
 import { breakGaps } from './lib/series.js';
-import { PARTS, medianRun, roundParts, runOrder, splitLoad, versusRaw } from './lib/timing.js';
+import { PARTS, medianRun, partsOf, roundParts, runOrder, splitLoad, versusRaw } from './lib/timing.js';
 
-const MODES = { raw: 'Raw rows', daily: 'Daily arrays', lttb: 'Daily arrays + LTTB' };
+const MODES = { raw: 'Raw rows', daily: 'Daily arrays', lttb: 'Daily arrays + LTTB', stream: '+ Streaming', packed: '+ Packed bytes' };
 const ROUNDS = 5;
 
 const $ = (id) => document.getElementById(id);
@@ -71,6 +71,7 @@ async function loadAndDraw(mode, signal) {
     const entry = performance.getEntriesByName(new URL(url, location.href).href).at(-1);
     return {
       ...splitLoad({ start, parsed, painted: end }, reply.stats),
+      mode,
       stats: reply.stats,
       bytes: entry?.encodedBodySize,
       hidden,
@@ -98,7 +99,7 @@ function partList(times, keys) {
 
 function showTimings(run) {
   const times = run && !run.hidden ? roundParts(run) : null;
-  const items = partList(times, [...PARTS, { key: 'total', label: 'Total' }]);
+  const items = partList(times, [...(run ? partsOf(run.mode) : PARTS), { key: 'total', label: 'Total' }]);
   const facts = [
     ['Rows read', run && formatCount(run.stats.rows_read)],
     ['Points sent', run && formatCount(run.stats.points_sent)],
@@ -152,7 +153,7 @@ function showResults(medians) {
       }
     }
     const numbers = element('dl', undefined, 'parts');
-    if (times) numbers.append(...partList(times, PARTS));
+    if (times) numbers.append(...partList(times, partsOf(mode)));
     row.append(element('span', name, 'name'), element('span', total, 'total'), bar, numbers);
     return row;
   });

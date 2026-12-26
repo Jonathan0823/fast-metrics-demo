@@ -22,7 +22,7 @@ import (
 )
 
 // modes are measured in this order; raw first, as the others are compared to it.
-var modes = []string{"raw", "daily", "lttb"}
+var modes = []string{"raw", "daily", "lttb", "stream", "packed"}
 
 const day = 24 * time.Hour
 

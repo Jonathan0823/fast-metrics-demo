@@ -14,18 +14,27 @@ import (
 
 // queries is the whitelist of metrics. SQL is written out in full, so nothing
 // from a request is ever put into a query string.
-var queries = map[string]struct{ raw, daily string }{
+var queries = map[string]struct {
+	raw, daily, packed string
+	scale              float32 // of the packed values
+}{
 	"cpu": {
-		raw:   "SELECT recorded_at, cpu FROM readings WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
-		daily: "SELECT day, cpu FROM readings_daily WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		raw:    "SELECT recorded_at, cpu FROM readings WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		daily:  "SELECT day, cpu FROM readings_daily WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		packed: "SELECT day, cpu FROM readings_packed WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		scale:  100,
 	},
 	"memory": {
-		raw:   "SELECT recorded_at, memory FROM readings WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
-		daily: "SELECT day, memory FROM readings_daily WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		raw:    "SELECT recorded_at, memory FROM readings WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		daily:  "SELECT day, memory FROM readings_daily WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		packed: "SELECT day, memory FROM readings_packed WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		scale:  100,
 	},
 	"response_ms": {
-		raw:   "SELECT recorded_at, response_ms FROM readings WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
-		daily: "SELECT day, response_ms FROM readings_daily WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		raw:    "SELECT recorded_at, response_ms FROM readings WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		daily:  "SELECT day, response_ms FROM readings_daily WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		packed: "SELECT day, response_ms FROM readings_packed WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		scale:  10,
 	},
 }
 
@@ -52,9 +61,7 @@ func readRaw(ctx context.Context, pool *pgxpool.Pool, p metricsParams, interval 
 // readDaily reads one row per day and works out each reading's time from its
 // position in the array. It returns the same points as readRaw.
 func readDaily(ctx context.Context, pool *pgxpool.Pool, p metricsParams, interval time.Duration) ([]lttb.Point, int, error) {
-	const day = 24 * time.Hour
-	firstDay := p.from.Truncate(day)
-	lastDay := p.to.Add(-time.Microsecond).Truncate(day) // to is excluded
+	firstDay, lastDay := days(p)
 	rows, err := pool.Query(ctx, queries[p.metric].daily, p.server, firstDay, lastDay)
 	if err != nil {
 		return nil, 0, err
@@ -73,13 +80,8 @@ func readDaily(ctx context.Context, pool *pgxpool.Pool, p metricsParams, interva
 		}
 		count++
 
-		// slot(t) is the first array position at or after t. It trims the first
-		// and last day to the range.
-		slot := func(t time.Time) int {
-			offset := max(t.Sub(date), 0)
-			return min(int((offset+interval-1)/interval), len(values))
-		}
-		for i := slot(p.from); i < slot(p.to); i++ {
+		first, end := daySlots(p, date, interval, len(values))
+		for i := first; i < end; i++ {
 			if values[i].Valid {
 				at := date.Add(time.Duration(i) * interval)
 				points = append(points, lttb.Point{Time: at.Unix(), Value: values[i].Float32})
@@ -89,7 +91,92 @@ func readDaily(ctx context.Context, pool *pgxpool.Pool, p metricsParams, interva
 	return points, count, rows.Err()
 }
 
+// days is the first and last day that the range touches.
+func days(p metricsParams) (first, last time.Time) {
+	const day = 24 * time.Hour
+	return p.from.Truncate(day), p.to.Add(-time.Microsecond).Truncate(day) // to is excluded
+}
+
+// daySlots is the positions [first, end) of a day's array that lie in the range.
+// It trims the first and last day.
+func daySlots(p metricsParams, date time.Time, interval time.Duration, length int) (first, end int) {
+	// slot(t) is the first array position at or after t.
+	slot := func(t time.Time) int {
+		offset := max(t.Sub(date), 0)
+		return min(int((offset+interval-1)/interval), length)
+	}
+	return slot(p.from), slot(p.to)
+}
+
+// readStream reads the same days as readDaily, but downsamples while it reads
+// and never holds the whole range. query selects the day and one column, which
+// decode understands. It returns the picked points, the number of
+// rows and the number of readings in the range.
+func readStream(ctx context.Context, pool *pgxpool.Pool, p metricsParams, interval time.Duration, query string, decode decoder) ([]lttb.Point, int, int, error) {
+	firstDay, lastDay := days(p)
+	rows, err := pool.Query(ctx, query, p.server, firstDay, lastDay)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer rows.Close()
+
+	// A range with at most lttbPoints slots is sent whole, as in lttb mode.
+	var all []lttb.Point
+	var stream *lttb.Stream
+	keep := func(point lttb.Point) { all = append(all, point) }
+	if p.to.Sub(p.from) > lttbPoints*interval {
+		stream = lttb.NewStream(p.from, p.to, lttbPoints)
+		keep = stream.Add
+	}
+
+	count, read := 0, 0
+	var date time.Time
+	slots := func(length int) (int, int) { return daySlots(p, date, interval, length) }
+	add := func(i int, value float32) {
+		read++
+		keep(lttb.Point{Time: date.Add(time.Duration(i) * interval).Unix(), Value: value})
+	}
+	for rows.Next() {
+		if err := rows.Scan(&date, nil); err != nil { // the column is decoded below
+			return nil, 0, 0, err
+		}
+		if rows.FieldDescriptions()[1].Format != pgtype.BinaryFormatCode {
+			return nil, 0, 0, errors.New("the column did not arrive in binary format")
+		}
+		// These bytes are only valid until the next call of rows.Next.
+		if err := decode(rows.RawValues()[1], slots, add); err != nil {
+			return nil, 0, 0, err
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, 0, err
+	}
+	if stream != nil {
+		all = stream.Finish()
+	}
+	return all, count, read, nil
+}
+
+// readPacked is readStream from readings_packed. A database made before that
+// table existed has to be packed first.
+func readPacked(ctx context.Context, pool *pgxpool.Pool, p metricsParams, interval time.Duration) ([]lttb.Point, int, int, error) {
+	q := queries[p.metric]
+	points, rows, read, err := readStream(ctx, pool, p, interval, q.packed, decodePacked(q.scale))
+	if noTable(err) || err == nil && rows == 0 {
+		err = errNotPacked
+	}
+	return points, rows, read, err
+}
+
 var errNoData = errors.New("no data yet; run: go run ./cmd/generate")
+
+var errNotPacked = errors.New("no packed data yet; run: go run ./cmd/generate -pack")
+
+func noTable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
+}
 
 type dataset struct {
 	IntervalSeconds int       `json:"interval_seconds"`
@@ -102,8 +189,7 @@ type dataset struct {
 func loadDataset(ctx context.Context, pool *pgxpool.Pool) (d dataset, err error) {
 	err = pool.QueryRow(ctx, "SELECT interval_seconds, start_at, end_at, seed FROM dataset").
 		Scan(&d.IntervalSeconds, &d.Start, &d.End, &d.Seed)
-	var pgErr *pgconn.PgError
-	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &pgErr) && pgErr.Code == "42P01" { // no such table
+	if errors.Is(err, pgx.ErrNoRows) || noTable(err) {
 		return d, errNoData
 	}
 	d.Start, d.End = d.Start.UTC(), d.End.UTC()

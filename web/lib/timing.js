@@ -6,6 +6,14 @@ export const PARTS = [
   { key: 'draw', label: 'Drawing' },
 ];
 
+// partsOf is PARTS for one mode. The stream and packed modes run LTTB while they
+// read, so its time is part of the database time and can't be shown apart.
+export function partsOf(mode) {
+  if (mode !== 'stream' && mode !== 'packed') return PARTS;
+  return PARTS.filter(({ key }) => key !== 'lttb')
+    .map((part) => (part.key === 'database' ? { ...part, label: 'Database and LTTB' } : part));
+}
+
 // splitLoad divides a load into PARTS. start, parsed and painted are
 // performance.now() times in the browser; stats comes from the API reply.
 export function splitLoad({ start, parsed, painted }, stats) {

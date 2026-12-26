@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { formatBytes, formatTick, formatTime } from '../lib/format.js';
 import { apiURL, checkDates, presetDates, presets, readSelection, writeSelection } from '../lib/range.js';
 import { breakGaps } from '../lib/series.js';
-import { medianRun, roundParts, runOrder, splitLoad, versusRaw } from '../lib/timing.js';
+import { medianRun, roundParts, runOrder, splitLoad, versusRaw, partsOf } from '../lib/timing.js';
 
 test('breakGaps breaks the line only where a reading is missing', () => {
   const times = [0, 5, 10, 25, 30];
@@ -12,6 +12,8 @@ test('breakGaps breaks the line only where a reading is missing', () => {
   assert.deepEqual(breakGaps(times, values, 5, 'daily'), breakGaps(times, values, 5, 'raw'));
   assert.deepEqual(breakGaps([0, 7.5], [1, 2], 5, 'raw'), [[0, 7.5], [1, 2]]);
   assert.deepEqual(breakGaps(times, values, 5, 'lttb'), [times, values]);
+  assert.deepEqual(breakGaps(times, values, 5, 'stream'), [times, values]);
+  assert.deepEqual(breakGaps(times, values, 5, 'packed'), [times, values]);
   assert.deepEqual(breakGaps([], [], 5, 'raw'), [[], []]);
 });
 
@@ -68,6 +70,10 @@ test('the selection survives a trip through the URL', () => {
   assert.deepEqual(defaults, { server: '1', metric: 'cpu', mode: 'raw', range: '7', from: '2026-11-24', to: '2026-11-30' });
   const custom = { server: '2', metric: 'memory', mode: 'lttb', range: 'custom', from: '2026-11-25', to: '2026-11-26' };
   assert.deepEqual(readSelection(writeSelection(custom), servers, dataset(7)), custom);
+  for (const mode of ['raw', 'daily', 'stream', 'packed']) {
+    const other = { ...custom, mode };
+    assert.deepEqual(readSelection(writeSelection(other), servers, dataset(7)), other);
+  }
   const url = new URL(apiURL(custom, 'daily'), 'http://x');
   assert.equal(url.searchParams.get('to'), '2026-11-27T00:00:00Z');
   assert.equal(url.searchParams.get('mode'), 'daily');
@@ -79,4 +85,11 @@ test('formatting is in UTC', () => {
   assert.equal(formatTick(t, 3600), '13:05');
   assert.equal(formatTick(t, 86400), '24 Nov');
   assert.equal(formatBytes(2500000), '2.50 MB');
+});
+
+test('partsOf counts LTTB with the database in the modes that stream', () => {
+  const labels = (mode) => partsOf(mode).map((part) => part.label);
+  assert.deepEqual(labels('lttb'), ['Database', 'LTTB', 'Server, download and parsing', 'Drawing']);
+  assert.deepEqual(labels('stream'), ['Database and LTTB', 'Server, download and parsing', 'Drawing']);
+  assert.deepEqual(labels('packed'), labels('stream'));
 });
