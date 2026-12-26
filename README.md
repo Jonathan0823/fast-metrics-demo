@@ -10,6 +10,14 @@ So far steps 1 to 4 exist: the database tables, a data generator, the daily arra
 
 One server's CPU chart over HTTP, from 30 days of data: 25.8 million raw rows, or 1,500 daily rows. The tables use 2.1 GB and 317 MB, indexes included.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/results-dark.svg">
+  <img src="docs/results-light.svg" width="800" alt="Bar chart of load times for raw rows, daily arrays, and daily arrays with LTTB. 1 day: 13.0, 4.9 and 3.0 ms. 7 days: 128, 22.5 and 8.5 ms. 30 days: 691, 85.5 and 28.3 ms. Download for 30 days: 10.7 MB, 10.7 MB and 21 kB.">
+</picture>
+
+<details>
+<summary>All the numbers</summary>
+
 ### Last 1 day
 
 | Mode | Rows read | Points sent | Download size | Database (median) | Total (median) | Total (95th percentile) | vs raw |
@@ -33,6 +41,8 @@ One server's CPU chart over HTTP, from 30 days of data: 25.8 million raw rows, o
 | Raw rows | 515,789 | 515,789 | 10.66 MB | 627.8 ms | 691.2 ms | 719.9 ms | - |
 | Daily arrays | 30 | 515,789 | 10.66 MB | 24.1 ms | 85.5 ms | 92.6 ms | 8.1× faster than raw |
 | Daily arrays + LTTB | 30 | 1,000 | 20.6 kB | 24.5 ms | 28.3 ms | 32.2 ms | 24× faster than raw |
+
+</details>
 
 **Why raw is slow even with an index.** Rows are stored in the order they arrive, so one server's readings are spread over almost the whole table. The index says where they are, but PostgreSQL still has to visit nearly every block. The daily table keeps a server's day together.
 
