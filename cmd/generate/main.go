@@ -15,8 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const defaultURL = "postgres://fast_metrics:fast_metrics@localhost:5432/fast_metrics?sslmode=disable"
-
 func main() {
 	err := run(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
@@ -33,12 +31,8 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	url := os.Getenv("DATABASE_URL")
-	if url == "" {
-		url = defaultURL
-	}
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, url)
+	conn, err := pgx.Connect(ctx, store.URL())
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}

@@ -1,53 +1,20 @@
-package store
+package store_test
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/Jonathan0823/fast-metrics-demo/internal/generator"
-	"github.com/jackc/pgx/v5"
+	"github.com/Jonathan0823/fast-metrics-demo/internal/store"
+	"github.com/Jonathan0823/fast-metrics-demo/internal/testdb"
 )
-
-// testConn connects with search_path set to a new temporary schema only, so
-// nothing here can reach the public schema.
-func testConn(t *testing.T) *pgx.Conn {
-	ctx := context.Background()
-	url := os.Getenv("DATABASE_URL")
-	if url == "" {
-		url = "postgres://fast_metrics:fast_metrics@localhost:5432/fast_metrics?sslmode=disable"
-	}
-	config, err := pgx.ParseConfig(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := fmt.Sprintf("test_%d", time.Now().UnixNano())
-	config.RuntimeParams["search_path"] = name
-	config.ConnectTimeout = 3 * time.Second
-
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Skipf("skipping: database unreachable: %v", err)
-	}
-	t.Cleanup(func() { conn.Close(ctx) })
-	if _, err := conn.Exec(ctx, "CREATE SCHEMA "+name); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := conn.Exec(ctx, "DROP SCHEMA "+name+" CASCADE"); err != nil {
-			t.Error(err)
-		}
-	})
-	return conn
-}
 
 func TestRun(t *testing.T) {
 	ctx := context.Background()
-	conn := testConn(t)
+	conn, _ := testdb.New(t)
 	cfg := generator.Config{
 		Start:    time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC),
 		Days:     2,
@@ -55,13 +22,13 @@ func TestRun(t *testing.T) {
 		Servers:  2,
 		Seed:     1,
 	}
-	if err := Run(ctx, conn, cfg, false, io.Discard); err != nil {
+	if err := store.Run(ctx, conn, cfg, false, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if err := Run(ctx, conn, cfg, false, io.Discard); !errors.Is(err, ErrHasData) {
+	if err := store.Run(ctx, conn, cfg, false, io.Discard); !errors.Is(err, store.ErrHasData) {
 		t.Fatalf("second run without reset: got %v, want ErrHasData", err)
 	}
-	if err := Run(ctx, conn, cfg, true, io.Discard); err != nil {
+	if err := store.Run(ctx, conn, cfg, true, io.Discard); err != nil {
 		t.Fatalf("run with reset: %v", err)
 	}
 
