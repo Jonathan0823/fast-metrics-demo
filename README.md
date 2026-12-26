@@ -72,12 +72,12 @@ Readings come every 5 seconds, so a value's position in the array gives its time
 
 ```mermaid
 flowchart LR
-    rows["<b>readings</b>, one row each<br/>00:00:00, CPU 21<br/>00:00:05, CPU 23<br/>00:00:10, missing<br/>00:00:15, CPU 22"]
-    row["<b>readings_daily</b>, one row<br/>21, 23, NULL, 22, ...<br/>17,280 positions per day"]
-    rows --> row
+    rows["<b>readings</b><br/>0 s: 21<br/>5 s: 23<br/>10 s: missing<br/>15 s: 22"]
+    row["<b>readings_daily</b><br/>21, 23,<br/>NULL, 22, ..."]
+    rows -->|"one row per day"| row
 ```
 
-No reading is lost in this step. PostgreSQL just has far fewer rows to find.
+A full day has 17,280 positions in one row. No reading is lost in this step. PostgreSQL just has far fewer rows to find.
 
 ### 2. Keep only the points that shape the line
 
@@ -85,14 +85,13 @@ A chart is only about 1,000 pixels wide, so it can't show 516,000 separate point
 
 ```mermaid
 flowchart TD
-    split["Keep the first and last points<br/>Split the rest into 998 groups"]
-    triangle["In each group, make a triangle from:<br/>the last point kept,<br/>each point in this group,<br/>the average of the next group"]
-    pick["Keep the point with<br/>the biggest triangle"]
-    done["1,000 points, ready to draw"]
-    split --> triangle --> pick
-    pick -->|"next group"| triangle
-    pick -->|"no groups left"| done
+    A["Keep the first and last points"] --> B["Split the rest into 998 groups"]
+    B --> C["Go through the groups in order"]
+    C --> D["Keep the point with the biggest triangle in each group"]
+    D --> E["1,000 points, ready to draw"]
 ```
+
+Each triangle has three corners: the last point kept, a point in this group, and the average of the next group.
 
 A big triangle means the line changes a lot at that point, so spikes tend to survive. Plain averaging would flatten them.
 
