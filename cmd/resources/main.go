@@ -28,12 +28,16 @@ import (
 	"time"
 )
 
-var modes = []string{"raw", "daily", "lttb", "stream", "packed"}
+const defaultModes = "raw,daily,lttb,stream,packed"
+
+// knownModes are the modes the page shows. timescale needs its own table.
+var knownModes = []string{"raw", "daily", "lttb", "stream", "packed", "timescale"}
 
 const day = 24 * time.Hour
 
 type config struct {
 	users, days             []int
+	modes                   []string
 	requests                int
 	container, containerCLI string
 }
@@ -55,11 +59,12 @@ func main() {
 // parseFlags reads and checks the command line.
 func parseFlags(args []string, stderr io.Writer) (config, error) {
 	var c config
-	var users, days string
+	var users, days, modes string
 	flags := flag.NewFlagSet("resources", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.StringVar(&users, "users", "1,10", "numbers of concurrent users, comma separated")
 	flags.StringVar(&days, "days", "30", "ranges in days, comma separated")
+	flags.StringVar(&modes, "modes", defaultModes, "modes to measure, comma separated: "+strings.Join(knownModes, ", "))
 	flags.IntVar(&c.requests, "requests", 100, "measured requests per case, shared by the users")
 	flags.StringVar(&c.container, "container", "", "PostgreSQL container, to also measure its CPU")
 	flags.StringVar(&c.containerCLI, "container-tool", "podman", "command that runs in the container")
@@ -71,6 +76,13 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	}
 	if c.requests < 1 {
 		return c, errors.New("-requests must be at least 1")
+	}
+	for _, mode := range strings.Split(modes, ",") {
+		mode = strings.TrimSpace(mode)
+		if !slices.Contains(knownModes, mode) || slices.Contains(c.modes, mode) {
+			return c, fmt.Errorf("-modes must be different names out of %s", strings.Join(knownModes, ", "))
+		}
+		c.modes = append(c.modes, mode)
 	}
 	var err error
 	if c.users, err = parseList("-users", users); err != nil {
@@ -133,7 +145,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	for _, days := range cfg.days {
 		var results []result
-		for _, mode := range modes {
+		for _, mode := range cfg.modes {
 			for _, users := range cfg.users {
 				fmt.Fprintf(stderr, "%d days, %s, %d users\n", days, mode, users)
 				r, err := measure(ctx, cfg, binary, mode, users, days)

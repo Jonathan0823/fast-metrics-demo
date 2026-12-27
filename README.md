@@ -4,7 +4,7 @@ This isn't a Grafana replacement. It's a small case study of what makes dashboar
 
 It uses generated server-monitoring data (CPU, memory, response time) in plain PostgreSQL. The plan is in [docs/plan.md](docs/plan.md) and the decisions are in [docs/decisions.md](docs/decisions.md).
 
-It loads the same chart in five ways. Each one after the first changes one thing, so you can see what that change is worth. There is a data generator, an HTTP API, a page to compare the modes, and two benchmark commands.
+It loads the same chart in five ways. Each one after the first changes one thing, so you can see what that change is worth. A sixth one uses [TimescaleDB](#what-about-partitioning-or-timescaledb) instead of the daily tables. There is a data generator, an HTTP API, a page to compare the modes, and two benchmark commands.
 
 ## Results
 
@@ -12,12 +12,12 @@ One server's CPU chart over HTTP, from 30 days of data: 25.8 million raw rows, o
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/results-dark.svg">
-  <img src="docs/results-light.svg" width="800" alt="Bar chart of load times for five modes. 1 day: Raw rows 13.5 ms, Daily arrays 4.8 ms, Daily arrays + LTTB 3 ms, + Streaming 2.6 ms, + Packed bytes 1.9 ms. 7 days: Raw rows 130.5 ms, Daily arrays 21.5 ms, Daily arrays + LTTB 8 ms, + Streaming 7 ms, + Packed bytes 3.5 ms. 30 days: Raw rows 679 ms, Daily arrays 84.2 ms, Daily arrays + LTTB 27.9 ms, + Streaming 23.3 ms, + Packed bytes 9.3 ms.">
+  <img src="docs/results-light.svg" width="800" alt="Bar chart of load times for six modes. 1 day: Raw rows 13.5 ms, Daily arrays 4.8 ms, Daily arrays + LTTB 3 ms, + Streaming 2.6 ms, + Packed bytes 1.9 ms, TimescaleDB + LTTB 5.9 ms. 7 days: Raw rows 130.5 ms, Daily arrays 21.5 ms, Daily arrays + LTTB 8 ms, + Streaming 7 ms, + Packed bytes 3.5 ms, TimescaleDB + LTTB 29.5 ms. 30 days: Raw rows 679 ms, Daily arrays 84.2 ms, Daily arrays + LTTB 27.9 ms, + Streaming 23.3 ms, + Packed bytes 9.3 ms, TimescaleDB + LTTB 113 ms.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/resources-dark.svg">
-  <img src="docs/resources-light.svg" width="800" alt="Bar charts. Peak API memory with 10 users: Raw rows 575 MB, Daily arrays 559 MB, Daily arrays + LTTB 248 MB, + Streaming 30 MB, + Packed bytes 26 MB. Storage for 30 days: raw rows 2,059 MB, daily arrays 317 MB, packed bytes 160 MB.">
+  <img src="docs/resources-light.svg" width="800" alt="Bar charts. Peak API memory with 10 users: Raw rows 575 MB, Daily arrays 559 MB, Daily arrays + LTTB 248 MB, + Streaming 30 MB, + Packed bytes 26 MB, TimescaleDB + LTTB 268 MB. Storage for 30 days: raw rows 2,059 MB, daily arrays 317 MB, packed bytes 160 MB, TimescaleDB 247 MB.">
 </picture>
 
 <details>
@@ -32,6 +32,7 @@ One server's CPU chart over HTTP, from 30 days of data: 25.8 million raw rows, o
 | Daily arrays + LTTB | 1 | 1,000 | 20.8 kB | 1.5 ms | 3.0 ms | 3.6 ms | 4.5× faster than raw |
 | + Streaming | 1 | 994 | 20.6 kB | 1.3 ms | 2.6 ms | 3.2 ms | 5.2× faster than raw |
 | + Packed bytes | 1 | 994 | 16.9 kB | 0.7 ms | 1.9 ms | 2.3 ms | 7.2× faster than raw |
+| TimescaleDB + LTTB | 17,160 | 1,000 | 20.8 kB | 4.5 ms | 5.9 ms | 7.1 ms | 2.3× faster than raw |
 
 ### Last 7 days
 
@@ -42,6 +43,7 @@ One server's CPU chart over HTTP, from 30 days of data: 25.8 million raw rows, o
 | Daily arrays + LTTB | 7 | 1,000 | 20.8 kB | 5.9 ms | 8.0 ms | 9.1 ms | 16× faster than raw |
 | + Streaming | 7 | 1,000 | 20.8 kB | 5.6 ms | 7.0 ms | 8.2 ms | 19× faster than raw |
 | + Packed bytes | 7 | 1,000 | 17.0 kB | 2.3 ms | 3.5 ms | 4.2 ms | 37× faster than raw |
+| TimescaleDB + LTTB | 120,330 | 1,000 | 20.8 kB | 27.6 ms | 29.5 ms | 37.6 ms | 4.4× faster than raw |
 
 ### Last 30 days
 
@@ -52,6 +54,7 @@ One server's CPU chart over HTTP, from 30 days of data: 25.8 million raw rows, o
 | Daily arrays + LTTB | 30 | 1,000 | 20.6 kB | 24.5 ms | 27.9 ms | 32.6 ms | 24× faster than raw |
 | + Streaming | 30 | 1,000 | 20.6 kB | 21.8 ms | 23.3 ms | 26.7 ms | 29× faster than raw |
 | + Packed bytes | 30 | 1,000 | 16.9 kB | 7.9 ms | 9.3 ms | 10.0 ms | 73× faster than raw |
+| TimescaleDB + LTTB | 515,789 | 1,000 | 20.6 kB | 110.1 ms | 113.1 ms | 123.7 ms | 6.0× faster than raw |
 
 ### Memory and CPU, 30 days, 1 user
 
@@ -62,6 +65,7 @@ One server's CPU chart over HTTP, from 30 days of data: 25.8 million raw rows, o
 | Daily arrays + LTTB | 1 | 16.4 MB | 46.0 MB | 19.7 ms | 22.0 ms | 25.1 ms | 28.1 ms | 40.0 |
 | + Streaming | 1 | 16.2 MB | 21.4 MB | 11.7 ms | 21.5 ms | 22.8 ms | 24.6 ms | 44.2 |
 | + Packed bytes | 1 | 16.2 MB | 21.1 MB | 8.3 ms | 3.2 ms | 9.0 ms | 11.8 ms | 107.5 |
+| TimescaleDB + LTTB | 1 | 16.2 MB | 45.5 MB | 90.3 ms | 109.4 ms | 111.1 ms | 122.7 ms | 8.9 |
 
 ### Memory and CPU, 30 days, 10 users
 
@@ -74,6 +78,7 @@ PostgreSQL's parallel workers were turned off for this table.
 | Daily arrays + LTTB | 10 | 16.1 MB | 247.6 MB | 26.5 ms | 37.5 ms | 64.1 ms | 88.5 ms | 149.2 |
 | + Streaming | 10 | 16.1 MB | 30.1 MB | 20.7 ms | 37.2 ms | 58.2 ms | 80.9 ms | 162.9 |
 | + Packed bytes | 10 | 16.1 MB | 25.9 MB | 18.1 ms | 3.9 ms | 26.7 ms | 35.2 ms | 356.8 |
+| TimescaleDB + LTTB | 10 | 15.9 MB | 268.2 MB | 112.7 ms | 131.6 ms | 237.4 ms | 294.8 ms | 41.3 |
 
 </details>
 
@@ -87,6 +92,8 @@ PostgreSQL's parallel workers were turned off for this table.
 - **Packed bytes** cut PostgreSQL's CPU time from about 22 ms to 3 ms per request, and halve the storage of the daily arrays.
 
 For one day of data, raw and packed are only about 12 ms apart, so all of this matters most for long ranges.
+
+**The TimescaleDB rows were added later**, with the same commands on the same machine. The daily arrays + LTTB mode was measured again next to them as a check, and its results were close: 24.7 ms for 30 days instead of 27.9 ms, and 246 MB with 10 users instead of 248 MB.
 
 **How speed was measured.** 5 servers, 20 runs each per mode and range, after 3 warm-ups, one request at a time. API, database and benchmark on one machine: Intel Core i5-12400F, WSL2 with 8 GB of memory, PostgreSQL 17.11 with 128 MB `shared_buffers` and 4 MB `work_mem`. There is no real network in between, and drawing the chart is not included. Your numbers will differ.
 
@@ -322,6 +329,8 @@ curl 'http://127.0.0.1:8080/api/metrics?server=1&metric=cpu&from=2026-11-24T00:0
 | `from`, `to` | RFC 3339 times; `from` is included, `to` is not. Write a `+` offset as `%2B` |
 | `mode` | `raw` (one row per reading), `daily` (one row per day), `lttb` (daily, cut to at most 1000 points), `stream` (the same, while reading) or `packed` (streaming from packed bytes). For the [layout comparison](#what-about-partitioning-or-timescaledb): `raw_lttb`, `by_day`, `by_server` or `timescale` |
 
+`/api/info` also gives the `storage` in bytes of each table that is built.
+
 The reply holds `times` (unix seconds) and `values` side by side, with missing readings left out, and `stats`: query and processing time, rows and points read, and points sent.
 
 ## The page
@@ -329,6 +338,8 @@ The reply holds `times` (unix seconds) and `values` side by side, with missing r
 The page is plain HTML, CSS and JavaScript in [web/](web/), built into the binary, so there is no build step for it. Charts are drawn with [uPlot](https://github.com/leeoniya/uPlot) 1.6.32, copied into [web/vendor/uplot/](web/vendor/uplot/) with its licence. It loads nothing from other sites. After changing a file in `web/`, restart the API.
 
 Pick a server, a metric and a range, then switch between the modes, or press **Compare all**. The selection is kept in the URL.
+
+If the [extra tables](#what-about-partitioning-or-timescaledb) are built, the page also has TimescaleDB as a sixth mode, and a **Compare tables** button that times the partitioned tables and shows their storage.
 
 **Compare all** runs the modes one at a time: one unmeasured warm-up each, then 5 rounds with a different mode first each time. For each mode it shows the run with the median total.
 
@@ -391,6 +402,7 @@ This one starts its own API, a fresh process for each mode and number of users, 
 |---|---|---|
 | `-users` | `1,10` | Users sending requests at the same time |
 | `-days` | `30` | Ranges, each ending where the data ends |
+| `-modes` | the five main modes | Modes to measure, comma separated. Add `timescale` if its table is built |
 | `-requests` | 100 | Measured requests per case, shared by the users |
 | `-container` | none | PostgreSQL's container, to measure its CPU time too |
 | `-container-tool` | `podman` | Use `docker` for Docker |

@@ -54,6 +54,16 @@ func TestLayoutModes(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var info struct{ Storage map[string]int64 }
+	if err := json.Unmarshal(get(router, "/api/info").Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"raw_lttb", "by_day", "by_server", "lttb", "packed"} {
+		if info.Storage[mode] <= 0 {
+			t.Errorf("no storage for %s: %v", mode, info.Storage)
+		}
+	}
+
 	fetch := func(t *testing.T, server, metric, mode string) (res metricsResponse) {
 		t.Helper()
 		rec := get(router, metricsPath(server, metric, from, to, mode))

@@ -46,6 +46,7 @@
           <label><input type="radio" name="mode" value="lttb"><span>Daily arrays + LTTB</span></label>
           <label title="Daily arrays + LTTB, downsampled while reading"><input type="radio" name="mode" value="stream"><span>+ Streaming</span></label>
           <label title="Streaming, from int16 values packed into bytes"><input type="radio" name="mode" value="packed"><span>+ Packed bytes</span></label>
+          <label id="timescale-mode" title="Raw rows compressed by TimescaleDB, then LTTB"><input type="radio" name="mode" value="timescale"><span>TimescaleDB + LTTB</span></label>
         </fieldset>
       </div>
       <p class="note"><span id="chart-status" role="status"></span>
@@ -60,6 +61,17 @@
       <h2 id="memory-title">How much memory does the API use?</h2>
       <p class="note">The most memory the API used while 10 users loaded the 30-day chart at the same time. These are saved results from an earlier test, so they don't change with the choices above.</p>
       <ol id="memory" class="results"></ol>
+    </section>
+
+    <section id="tables" aria-labelledby="tables-title" hidden>
+      <div class="heading">
+        <h2 id="tables-title">Would another table be faster?</h2>
+        <button type="button" id="tables-compare" class="primary" disabled>Compare tables</button>
+        <button type="button" id="tables-cancel" hidden>Cancel</button>
+      </div>
+      <p class="note">Every table holds the same readings, and every load ends with LTTB. Only the way they are stored is different.</p>
+      <p id="tables-status" class="note" aria-live="polite"></p>
+      <ol id="tables-results" class="results"></ol>
     </section>
   </main>
   <noscript>This page needs JavaScript.</noscript>

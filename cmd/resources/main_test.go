@@ -41,10 +41,11 @@ func TestParseValue(t *testing.T) {
 func TestFlags(t *testing.T) {
 	cfg, err := parseFlags(nil, io.Discard)
 	if err != nil || cfg.requests != 100 || cfg.container != "" || cfg.containerCLI != "podman" ||
-		!slices.Equal(cfg.users, []int{1, 10}) || !slices.Equal(cfg.days, []int{30}) {
+		!slices.Equal(cfg.users, []int{1, 10}) || !slices.Equal(cfg.days, []int{30}) ||
+		!slices.Equal(cfg.modes, []string{"raw", "daily", "lttb", "stream", "packed"}) {
 		t.Fatalf("defaults: %+v, %v", cfg, err)
 	}
-	for _, args := range [][]string{{"-users", "0"}, {"-days", "1,1"}, {"-days", ""}, {"-requests", "0"}, {"extra"}} {
+	for _, args := range [][]string{{"-users", "0"}, {"-days", "1,1"}, {"-days", ""}, {"-requests", "0"}, {"-modes", "raw,raw"}, {"-modes", "nope"}, {"extra"}} {
 		if _, err := parseFlags(args, io.Discard); err == nil {
 			t.Errorf("%v was accepted", args)
 		}

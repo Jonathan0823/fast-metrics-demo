@@ -14,6 +14,7 @@ test('breakGaps breaks the line only where a reading is missing', () => {
   assert.deepEqual(breakGaps(times, values, 5, 'lttb'), [times, values]);
   assert.deepEqual(breakGaps(times, values, 5, 'stream'), [times, values]);
   assert.deepEqual(breakGaps(times, values, 5, 'packed'), [times, values]);
+  assert.deepEqual(breakGaps(times, values, 5, 'timescale'), [times, values]);
   assert.deepEqual(breakGaps([], [], 5, 'raw'), [[], []]);
 });
 
@@ -70,7 +71,7 @@ test('the selection survives a trip through the URL', () => {
   assert.deepEqual(defaults, { server: '1', metric: 'cpu', mode: 'raw', range: '7', from: '2026-11-24', to: '2026-11-30' });
   const custom = { server: '2', metric: 'memory', mode: 'lttb', range: 'custom', from: '2026-11-25', to: '2026-11-26' };
   assert.deepEqual(readSelection(writeSelection(custom), servers, dataset(7)), custom);
-  for (const mode of ['raw', 'daily', 'stream', 'packed']) {
+  for (const mode of ['raw', 'daily', 'stream', 'packed', 'timescale']) {
     const other = { ...custom, mode };
     assert.deepEqual(readSelection(writeSelection(other), servers, dataset(7)), other);
   }

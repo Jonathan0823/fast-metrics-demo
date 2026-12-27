@@ -232,6 +232,51 @@ func loadServers(ctx context.Context, pool *pgxpool.Pool) ([]serverInfo, error) 
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[serverInfo])
 }
 
+// loadStorage returns the bytes on disk, with indexes, of the table behind each
+// mode in the layout comparison. A table that has not been built is left out.
+func loadStorage(ctx context.Context, pool *pgxpool.Pool) (map[string]int64, error) {
+	// A partitioned table is the sum of its partitions. pg_partition_tree is
+	// empty for a normal table.
+	rows, err := pool.Query(ctx, `SELECT mode, coalesce(
+			(SELECT sum(pg_total_relation_size(relid)) FROM pg_partition_tree(id)),
+			pg_total_relation_size(id))::bigint
+		FROM (VALUES ('raw_lttb', to_regclass('readings')),
+		             ('by_day', to_regclass('readings_by_day')),
+		             ('by_server', to_regclass('readings_by_server')),
+		             ('lttb', to_regclass('readings_daily')),
+		             ('packed', to_regclass('readings_packed'))) t (mode, id)
+		WHERE id IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	storage := map[string]int64{}
+	var mode string
+	var bytes int64
+	if _, err := pgx.ForEachRow(rows, []any{&mode, &bytes}, func() error {
+		storage[mode] = bytes
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	// A hypertable keeps its rows in other tables, so TimescaleDB has to add
+	// them up. Its functions may be outside search_path.
+	var extension string
+	err = pool.QueryRow(ctx, `SELECT n.nspname FROM pg_extension e
+		JOIN pg_namespace n ON n.oid = e.extnamespace
+		WHERE e.extname = 'timescaledb' AND to_regclass('readings_timescale') IS NOT NULL`).Scan(&extension)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storage, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	err = pool.QueryRow(ctx, "SELECT "+pgx.Identifier{extension}.Sanitize()+
+		".hypertable_size(to_regclass('readings_timescale'))").Scan(&bytes)
+	storage["timescale"] = bytes
+	return storage, err
+}
+
 func serverExists(ctx context.Context, pool *pgxpool.Pool, id int32) (exists bool, err error) {
 	err = pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM servers WHERE id = $1)", id).Scan(&exists)
 	return exists, err

@@ -103,7 +103,12 @@ func (a *api) info(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"dataset": data, "servers": servers})
+	storage, err := loadStorage(ctx, a.pool)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"dataset": data, "servers": servers, "storage": storage})
 }
 
 func (a *api) metrics(c *gin.Context) {

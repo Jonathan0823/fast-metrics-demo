@@ -49,7 +49,7 @@ export function readSelection(query, servers, dataset) {
   const selection = {
     server: oneOf('server', servers.map((s) => String(s.id)), String(servers[0].id)),
     metric: oneOf('metric', ['cpu', 'memory', 'response_ms'], 'cpu'),
-    mode: oneOf('mode', ['raw', 'daily', 'lttb', 'stream', 'packed'], 'raw'),
+    mode: oneOf('mode', ['raw', 'daily', 'lttb', 'stream', 'packed', 'timescale'], 'raw'),
     range: oneOf('range', ranges, ranges.at(-1)),
   };
 

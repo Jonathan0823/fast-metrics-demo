@@ -5,13 +5,27 @@ import { apiURL, checkDates, dataDates, presetDates, presets, readSelection, wri
 import { breakGaps } from './lib/series.js';
 import { PARTS, medianRun, partsOf, roundParts, runOrder, splitLoad, versusRaw } from './lib/timing.js';
 
-const MODES = { raw: 'Raw rows', daily: 'Daily arrays', lttb: 'Daily arrays + LTTB', stream: '+ Streaming', packed: '+ Packed bytes' };
+const MODES = { raw: 'Raw rows', daily: 'Daily arrays', lttb: 'Daily arrays + LTTB', stream: '+ Streaming', packed: '+ Packed bytes', timescale: 'TimescaleDB + LTTB' };
 const ROUNDS = 5;
+
+// The two comparisons: the main modes, and the same readings in other tables.
+// Each compares its modes with its first one. prefix is for the element ids.
+const MAIN = { prefix: '', modes: { ...MODES } };
+const TABLES = {
+  prefix: 'tables-',
+  modes: {
+    raw_lttb: 'Raw rows',
+    by_day: 'Partitioned by day',
+    by_server: 'Partitioned by server',
+    timescale: 'TimescaleDB',
+    lttb: 'Daily arrays',
+  },
+};
 
 // Peak memory of the API in MB with 10 users, 30 days: the results in the
 // README, from cmd/resources. A live number would mislead, because Go keeps
 // memory from earlier loads.
-const MEMORY_MB = { raw: 574.7, daily: 559.0, lttb: 247.6, stream: 30.1, packed: 25.9 };
+const MEMORY_MB = { raw: 574.7, daily: 559.0, lttb: 247.6, stream: 30.1, packed: 25.9, timescale: 268.2 };
 
 const $ = (id) => document.getElementById(id);
 
@@ -102,6 +116,8 @@ function partList(times, keys) {
   });
 }
 
+// The same units as PostgreSQL's pg_size_pretty, which the README uses.
+const formatStorage = (bytes) => `${formatCount(Math.round(bytes / 1024 ** 2))} MB`;
 const formatMemory = (mode) => `${Math.round(MEMORY_MB[mode])} MB`;
 
 function showTimings(run) {
@@ -145,9 +161,10 @@ async function load() {
 
 // showResults draws one row per mode: a stacked bar and the numbers behind it.
 // medians is empty before a comparison.
-function showResults(medians) {
+function showResults({ prefix, modes }, medians) {
+  const [base] = Object.keys(modes);
   const longest = medians && Math.max(...Object.values(medians).map((run) => run.total));
-  const rows = Object.entries(MODES).map(([mode, name]) => {
+  const rows = Object.entries(modes).map(([mode, name]) => {
     const row = element('li');
     const bar = element('div', undefined, 'bar');
     bar.setAttribute('aria-hidden', 'true'); // the numbers below say the same
@@ -155,7 +172,7 @@ function showResults(medians) {
     let total = 'not measured';
     if (times) {
       total = formatMS(times.total);
-      if (mode !== 'raw') total += `, ${versusRaw(medians.raw.total, medians[mode].total)}`;
+      if (mode !== base) total += `, ${versusRaw(medians[base].total, medians[mode].total)}`;
       for (const { key } of PARTS) {
         const segment = element('span', undefined, key);
         segment.style.width = `${(100 * times[key]) / longest}%`;
@@ -164,10 +181,15 @@ function showResults(medians) {
     }
     const numbers = element('dl', undefined, 'parts');
     if (times) numbers.append(...partList(times, partsOf(mode)));
+    if (prefix === TABLES.prefix) {
+      const item = element('div');
+      item.append(element('dt', 'Storage'), element('dd', formatStorage(info.storage[mode])));
+      numbers.append(item);
+    }
     row.append(element('span', name, 'name'), element('span', total, 'total'), bar, numbers);
     return row;
   });
-  $('results').replaceChildren(...rows);
+  $(`${prefix}results`).replaceChildren(...rows);
 }
 
 // showMemory draws the saved memory results, one bar per mode.
@@ -185,42 +207,47 @@ function showMemory() {
   }));
 }
 
-function setComparing(comparing) {
+// setComparing locks the controls while a comparison runs.
+function setComparing(comparing, { prefix }) {
   $('controls').disabled = comparing;
   $('modes').disabled = comparing;
   $('compare').disabled = comparing;
+  $('tables-compare').disabled = comparing;
   $('retry').disabled = comparing;
-  $('cancel').hidden = !comparing;
+  $(`${prefix}cancel`).hidden = !comparing;
 }
+
+const statusOf = ({ prefix }) => $(prefix ? `${prefix}status` : 'compare-status');
 
 // compareAll runs the modes one at a time, never in parallel: first one
 // unmeasured warm-up each, then ROUNDS measured rounds.
-async function compareAll() {
+async function compareAll(comparison) {
   const signal = startWork();
-  const modes = Object.keys(MODES);
+  const { prefix } = comparison;
+  const modes = Object.keys(comparison.modes);
   const order = [...modes, ...runOrder(modes, ROUNDS)];
   const runs = Object.fromEntries(modes.map((mode) => [mode, []]));
-  const status = $('compare-status');
-  setComparing(true);
-  $('cancel').focus();
-  showResults(null);
+  const status = statusOf(comparison);
+  setComparing(true, comparison);
+  $(`${prefix}cancel`).focus();
+  showResults(comparison, null);
   $('chart-status').textContent = 'Comparing. The chart shows each run.';
   try {
     for (const [i, mode] of order.entries()) {
       const warmUp = i < modes.length;
-      status.textContent = `Run ${i + 1} of ${order.length}: ${MODES[mode]}${warmUp ? ' (warm-up)' : ''}`;
+      status.textContent = `Run ${i + 1} of ${order.length}: ${comparison.modes[mode]}${warmUp ? ' (warm-up)' : ''}`;
       const run = await loadAndDraw(mode, signal);
       if (run.stats.points_sent === 0) throw new Error('There are no readings in this range.');
       if (run.hidden) throw new Error('The tab was hidden. Keep it visible while comparing.');
       if (!warmUp) runs[mode].push(run);
     }
-    showResults(Object.fromEntries(modes.map((mode) => [mode, medianRun(runs[mode])])));
+    showResults(comparison, Object.fromEntries(modes.map((mode) => [mode, medianRun(runs[mode])])));
     status.textContent = `Done. ${ROUNDS} measured runs per mode, after one warm-up each. Each bar is the run with the median total.`;
   } catch (error) {
     status.textContent = signal.aborted ? 'Cancelled. No results.' : `Stopped. ${error.message}`;
   }
-  setComparing(false);
-  $('compare').focus();
+  setComparing(false, comparison);
+  $(`${prefix}compare`).focus();
   load(); // show the selected mode again
 }
 
@@ -237,14 +264,19 @@ function showSelection() {
   history.replaceState(null, '', writeSelection(selection));
 }
 
+// comparisons are the ones the page shows.
+const comparisons = () => ($('tables').hidden ? [MAIN] : [MAIN, TABLES]);
+
 // change applies a new selection. Old comparison results no longer match when
 // the data they were measured on changes.
 function change(next, { newData = true } = {}) {
   selection = { ...selection, ...next };
   showSelection();
   if (newData) {
-    showResults(null);
-    $('compare-status').textContent = 'Not compared yet for this selection.';
+    for (const comparison of comparisons()) {
+      showResults(comparison, null);
+      statusOf(comparison).textContent = 'Not compared yet for this selection.';
+    }
   }
   load();
 }
@@ -281,8 +313,12 @@ function setUpControls() {
   $('server').addEventListener('change', (e) => change({ server: e.target.value }));
   $('metric').addEventListener('change', (e) => change({ metric: e.target.value }));
   $('modes').addEventListener('change', (e) => change({ mode: e.target.value }, { newData: false }));
-  $('compare').addEventListener('click', compareAll);
-  $('cancel').addEventListener('click', () => controller.abort());
+  for (const comparison of comparisons()) {
+    $(`${comparison.prefix}compare`).addEventListener('click', () => compareAll(comparison));
+    $(`${comparison.prefix}cancel`).addEventListener('click', () => controller.abort());
+    showResults(comparison, null);
+    statusOf(comparison).textContent = 'Not compared yet.';
+  }
 }
 
 // start loads the dataset description, then the chart. "Try again" repeats it.
@@ -297,18 +333,26 @@ async function start() {
     $('retry').hidden = false;
     return;
   }
+  // The extra tables are optional: leave out what was not built.
+  if (!('timescale' in info.storage)) {
+    delete MAIN.modes.timescale;
+    delete TABLES.modes.timescale;
+    $('timescale-mode').hidden = true;
+  }
+  $('tables').hidden = !('by_day' in info.storage);
   setUpControls();
   selection = readSelection(location.search, info.servers, info.dataset);
+  if (!(selection.mode in MAIN.modes)) selection.mode = 'raw';
   $('controls').disabled = false;
   $('modes').disabled = false;
   $('compare').disabled = false;
-  $('compare-status').textContent = 'Not compared yet.';
+  $('tables-compare').disabled = false;
   showSelection();
   load();
 }
 
 $('retry').addEventListener('click', start);
-showResults(null);
+showResults(MAIN, null);
 showTimings(null);
 showMemory();
 start();
