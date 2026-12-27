@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -14,8 +15,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// lttbPoints is the most points the lttb, stream and packed modes send.
+// lttbPoints is the most points a downsampling mode sends.
 const lttbPoints = 1000
+
+var modes = []string{"raw", "daily", "lttb", "stream", "packed", "raw_lttb", "by_day", "by_server", "timescale"}
+
+// downsampled are the modes that read the whole range and then run LTTB.
+var downsampled = []string{"lttb", "raw_lttb", "by_day", "by_server", "timescale"}
 
 func newRouter(pool *pgxpool.Pool) *gin.Engine {
 	router := gin.New()
@@ -65,8 +71,8 @@ func parseParams(get func(string) string) (p metricsParams, err error) {
 		return p, errors.New("metric must be cpu, memory or response_ms")
 	}
 	p.mode = get("mode")
-	if p.mode != "raw" && p.mode != "daily" && p.mode != "lttb" && p.mode != "stream" && p.mode != "packed" {
-		return p, errors.New("mode must be raw, daily, lttb, stream or packed")
+	if !slices.Contains(modes, p.mode) {
+		return p, errors.New("mode must be raw, daily, lttb, stream, packed, raw_lttb, by_day, by_server or timescale")
 	}
 
 	for _, field := range []struct {
@@ -148,8 +154,17 @@ func (a *api) read(ctx context.Context, p metricsParams) (metricsResponse, error
 		p.from, p.to = ceilMicro(p.from), ceilMicro(p.to)
 		interval := time.Duration(data.IntervalSeconds) * time.Second
 		switch p.mode {
-		case "raw":
-			points, rows, err = readRaw(ctx, a.pool, p, interval)
+		case "raw", "raw_lttb":
+			points, rows, err = readRaw(ctx, a.pool, queries[p.metric].raw, p, interval)
+			read = len(points)
+		case "by_day":
+			points, rows, err = readLayout(ctx, a.pool, queries[p.metric].byDay, p, interval)
+			read = len(points)
+		case "by_server":
+			points, rows, err = readLayout(ctx, a.pool, queries[p.metric].byServer, p, interval)
+			read = len(points)
+		case "timescale":
+			points, rows, err = readLayout(ctx, a.pool, queries[p.metric].timescale, p, interval)
 			read = len(points)
 		// In stream and packed modes, reading and LTTB are interleaved, so
 		// query_ms covers both and process_ms stays 0.
@@ -168,7 +183,7 @@ func (a *api) read(ctx context.Context, p metricsParams) (metricsResponse, error
 	res.Mode = p.mode
 	res.Stats = stats{QueryMS: millis(time.Since(start)), RowsRead: rows, PointsRead: read}
 
-	if p.mode == "lttb" {
+	if slices.Contains(downsampled, p.mode) {
 		start = time.Now()
 		points = lttb.Downsample(points, lttbPoints)
 		res.Stats.ProcessMS = millis(time.Since(start))
@@ -188,7 +203,7 @@ func fail(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, errUnknownServer):
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-	case errors.Is(err, errNoData), errors.Is(err, errNotPacked):
+	case errors.Is(err, errNoData), errors.Is(err, errNotPacked), errors.Is(err, errNotBuilt):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
 	default:
 		log.Printf("%s: %v", c.Request.URL.Path, err)

@@ -36,11 +36,31 @@ func spread(total, count int) []int {
 	return positions
 }
 
-// table is the Markdown table for one range.
-func table(days int, samples map[string][]sample) string {
+// labels are the names in the report of the modes not shown as they are.
+var labels = map[string]string{
+	"raw_lttb":  "Raw rows + LTTB",
+	"by_day":    "Partitioned by day + LTTB",
+	"by_server": "Partitioned by server + LTTB",
+	"timescale": "TimescaleDB + LTTB",
+}
+
+func label(mode string) string {
+	if name, ok := labels[mode]; ok {
+		return name
+	}
+	return mode
+}
+
+// table is the Markdown table for one range. The modes are compared to raw, or
+// to the first one if raw is not among them.
+func table(days int, modes []string, samples map[string][]sample) string {
+	base := modes[0]
+	if slices.Contains(modes, "raw") {
+		base = "raw"
+	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "\n## Last %s\n\n", dayCount(days))
-	out.WriteString("| Mode | Rows read | Points sent | Download size | Database (median) | Total (median) | Total (95th percentile) | vs raw |\n")
+	fmt.Fprintf(&out, "| Mode | Rows read | Points sent | Download size | Database (median) | Total (median) | Total (95th percentile) | vs %s |\n", label(base))
 	out.WriteString("|---|---:|---:|---:|---:|---:|---:|---|\n")
 
 	// column takes one number from each of a mode's samples.
@@ -52,15 +72,15 @@ func table(days int, samples map[string][]sample) string {
 		return values
 	}
 	total := func(s sample) float64 { return s.totalMS }
-	rawTotal := median(column("raw", total))
+	baseTotal := median(column(base, total))
 	for _, mode := range modes {
 		totals := column(mode, total)
 		compared := "-"
-		if mode != "raw" {
-			compared = versusRaw(rawTotal, median(totals))
+		if mode != base {
+			compared = versus(label(base), baseTotal, median(totals))
 		}
 		fmt.Fprintf(&out, "| %s | %s | %s | %s | %.1f ms | %.1f ms | %.1f ms | %s |\n",
-			mode,
+			label(mode),
 			formatCount(int(median(column(mode, func(s sample) float64 { return float64(s.rows) })))),
 			formatCount(int(median(column(mode, func(s sample) float64 { return float64(s.points) })))),
 			formatBytes(int(median(column(mode, func(s sample) float64 { return float64(s.bytes) })))),
@@ -86,7 +106,7 @@ func formatCount(n int) string {
 	return text
 }
 
-// formatBytes and versusRaw word things the same way as the page.
+// formatBytes and versus word things the same way as the page.
 func formatBytes(bytes int) string {
 	switch {
 	case bytes < 1000:
@@ -97,17 +117,17 @@ func formatBytes(bytes int) string {
 	return fmt.Sprintf("%.2f MB", float64(bytes)/1e6)
 }
 
-func versusRaw(rawTotal, total float64) string {
-	times, word := rawTotal/total, "faster"
-	if total > rawTotal {
-		times, word = total/rawTotal, "slower"
+func versus(base string, baseTotal, total float64) string {
+	times, word := baseTotal/total, "faster"
+	if total > baseTotal {
+		times, word = total/baseTotal, "slower"
 	}
 	text := fmt.Sprintf("%.1f", times)
 	if times >= 10 {
 		text = fmt.Sprintf("%.0f", times)
 	}
 	if text == "1.0" {
-		return "about the same as raw"
+		return "about the same as " + base
 	}
-	return fmt.Sprintf("%s× %s than raw", text, word)
+	return fmt.Sprintf("%s× %s than %s", text, word, base)
 }

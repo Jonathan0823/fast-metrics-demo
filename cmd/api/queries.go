@@ -16,31 +16,43 @@ import (
 // from a request is ever put into a query string.
 var queries = map[string]struct {
 	raw, daily, packed string
-	scale              float32 // of the packed values
+	// Like raw, from the copies of readings in other layouts.
+	byDay, byServer, timescale string
+	scale                      float32 // of the packed values
 }{
 	"cpu": {
-		raw:    "SELECT recorded_at, cpu FROM readings WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
-		daily:  "SELECT day, cpu FROM readings_daily WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
-		packed: "SELECT day, cpu FROM readings_packed WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
-		scale:  100,
+		raw:       "SELECT recorded_at, cpu FROM readings WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		daily:     "SELECT day, cpu FROM readings_daily WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		packed:    "SELECT day, cpu FROM readings_packed WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		byDay:     "SELECT recorded_at, cpu FROM readings_by_day WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		byServer:  "SELECT recorded_at, cpu FROM readings_by_server WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		timescale: "SELECT recorded_at, cpu FROM readings_timescale WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		scale:     100,
 	},
 	"memory": {
-		raw:    "SELECT recorded_at, memory FROM readings WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
-		daily:  "SELECT day, memory FROM readings_daily WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
-		packed: "SELECT day, memory FROM readings_packed WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
-		scale:  100,
+		raw:       "SELECT recorded_at, memory FROM readings WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		daily:     "SELECT day, memory FROM readings_daily WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		packed:    "SELECT day, memory FROM readings_packed WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		byDay:     "SELECT recorded_at, memory FROM readings_by_day WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		byServer:  "SELECT recorded_at, memory FROM readings_by_server WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		timescale: "SELECT recorded_at, memory FROM readings_timescale WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		scale:     100,
 	},
 	"response_ms": {
-		raw:    "SELECT recorded_at, response_ms FROM readings WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
-		daily:  "SELECT day, response_ms FROM readings_daily WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
-		packed: "SELECT day, response_ms FROM readings_packed WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
-		scale:  10,
+		raw:       "SELECT recorded_at, response_ms FROM readings WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		daily:     "SELECT day, response_ms FROM readings_daily WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		packed:    "SELECT day, response_ms FROM readings_packed WHERE server_id = $1 AND day >= $2 AND day <= $3 ORDER BY day",
+		byDay:     "SELECT recorded_at, response_ms FROM readings_by_day WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		byServer:  "SELECT recorded_at, response_ms FROM readings_by_server WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		timescale: "SELECT recorded_at, response_ms FROM readings_timescale WHERE server_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at",
+		scale:     10,
 	},
 }
 
-// readRaw reads one row per reading. It also returns the number of rows.
-func readRaw(ctx context.Context, pool *pgxpool.Pool, p metricsParams, interval time.Duration) ([]lttb.Point, int, error) {
-	rows, err := pool.Query(ctx, queries[p.metric].raw, p.server, p.from, p.to)
+// readRaw reads one row per reading. It also returns the number of rows. query
+// selects the time and one column of readings or of a copy of it.
+func readRaw(ctx context.Context, pool *pgxpool.Pool, query string, p metricsParams, interval time.Duration) ([]lttb.Point, int, error) {
+	rows, err := pool.Query(ctx, query, p.server, p.from, p.to)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -56,6 +68,15 @@ func readRaw(ctx context.Context, pool *pgxpool.Pool, p metricsParams, interval 
 		points = append(points, lttb.Point{Time: at.Unix(), Value: value})
 	}
 	return points, len(points), rows.Err()
+}
+
+// readLayout is readRaw from a copy of readings, which may not have been built.
+func readLayout(ctx context.Context, pool *pgxpool.Pool, query string, p metricsParams, interval time.Duration) ([]lttb.Point, int, error) {
+	points, rows, err := readRaw(ctx, pool, query, p, interval)
+	if noTable(err) {
+		err = errNotBuilt
+	}
+	return points, rows, err
 }
 
 // readDaily reads one row per day and works out each reading's time from its
@@ -172,6 +193,8 @@ func readPacked(ctx context.Context, pool *pgxpool.Pool, p metricsParams, interv
 var errNoData = errors.New("no data yet; run: go run ./cmd/generate")
 
 var errNotPacked = errors.New("no packed data yet; run: go run ./cmd/generate -pack")
+
+var errNotBuilt = errors.New("that table has not been built; run: go run ./cmd/generate -layouts")
 
 func noTable(err error) bool {
 	var pgErr *pgconn.PgError

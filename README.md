@@ -92,6 +92,81 @@ For one day of data, raw and packed are only about 12 ms apart, so all of this m
 
 **How memory and CPU were measured.** 100 requests per mode, each mode in a fresh API process, on the same machine. With 10 users, raw mode failed at first: its parallel queries used up the container's 64 MB of shared memory. So the 10-user runs, for every mode, have parallel workers turned off (`max_parallel_workers_per_gather=0`). Don't compare those times with the 1-user ones.
 
+## What about partitioning or TimescaleDB?
+
+The same readings in other table layouts. Every row here ends with the same LTTB step and sends about 1,000 points, so only the storage differs.
+
+| Layout | 1 day | 7 days | 30 days | Storage |
+|---|---:|---:|---:|---:|
+| Raw rows | 11.7 ms | 119.2 ms | 647.0 ms | 2,059 MB |
+| Partitioned by day | 11.5 ms | 143.4 ms | 634.7 ms | 2,061 MB |
+| Partitioned by server | 7.5 ms | 41.6 ms | 163.5 ms | 2,062 MB |
+| TimescaleDB, compressed | 5.9 ms | 29.5 ms | 113.1 ms | 247 MB |
+| Daily arrays | 3.0 ms | 7.8 ms | 24.7 ms | 317 MB |
+| Packed bytes, streaming | 2.1 ms | 3.7 ms | 9.4 ms | 160 MB |
+
+- **Partitioning by day** doesn't help this chart. The index already finds the right server and dates, and inside each day the servers are still mixed together. For server 1 over 30 days, PostgreSQL reads about 165,600 blocks (8 kB each) with or without it. It does make deleting old days easy.
+- **Partitioning by server** keeps one server's rows together, so the same chart needs about 5,300 blocks.
+- **TimescaleDB** is grouped by server here, and its compression packs up to 1,000 readings into one row. It is the fastest layout that you can still query as normal rows, but it has to turn them back into 516,000 rows for the API.
+
+TimescaleDB Toolkit also has its own `lttb()` function, which would run inside the database. It is a separate extension and isn't tested here.
+
+<details>
+<summary>All the numbers</summary>
+
+### Last 1 day
+
+| Mode | Rows read | Points sent | Download size | Database (median) | Total (median) | Total (95th percentile) | vs raw + LTTB |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Raw rows + LTTB | 17,160 | 1,000 | 20.8 kB | 10.2 ms | 11.7 ms | 14.0 ms | - |
+| Partitioned by day + LTTB | 17,160 | 1,000 | 20.8 kB | 10.0 ms | 11.5 ms | 13.7 ms | about the same |
+| Partitioned by server + LTTB | 17,160 | 1,000 | 20.8 kB | 6.1 ms | 7.5 ms | 9.1 ms | 1.5× faster |
+| TimescaleDB + LTTB | 17,160 | 1,000 | 20.8 kB | 4.5 ms | 5.9 ms | 7.1 ms | 2.0× faster |
+| Daily arrays + LTTB | 1 | 1,000 | 20.8 kB | 1.6 ms | 3.0 ms | 3.7 ms | 3.9× faster |
+| + Streaming | 1 | 994 | 20.6 kB | 1.5 ms | 2.8 ms | 3.4 ms | 4.2× faster |
+| + Packed bytes | 1 | 994 | 16.9 kB | 0.8 ms | 2.1 ms | 2.7 ms | 5.5× faster |
+
+### Last 7 days
+
+| Mode | Rows read | Points sent | Download size | Database (median) | Total (median) | Total (95th percentile) | vs raw + LTTB |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Raw rows + LTTB | 120,330 | 1,000 | 20.8 kB | 117.3 ms | 119.2 ms | 126.8 ms | - |
+| Partitioned by day + LTTB | 120,330 | 1,000 | 20.8 kB | 141.4 ms | 143.4 ms | 154.0 ms | 1.2× slower |
+| Partitioned by server + LTTB | 120,330 | 1,000 | 20.8 kB | 39.7 ms | 41.6 ms | 48.2 ms | 2.9× faster |
+| TimescaleDB + LTTB | 120,330 | 1,000 | 20.8 kB | 27.6 ms | 29.5 ms | 37.6 ms | 4.0× faster |
+| Daily arrays + LTTB | 7 | 1,000 | 20.8 kB | 5.9 ms | 7.8 ms | 8.8 ms | 15× faster |
+| + Streaming | 7 | 1,000 | 20.8 kB | 5.3 ms | 6.7 ms | 7.8 ms | 18× faster |
+| + Packed bytes | 7 | 1,000 | 17.0 kB | 2.3 ms | 3.7 ms | 4.7 ms | 33× faster |
+
+### Last 30 days
+
+| Mode | Rows read | Points sent | Download size | Database (median) | Total (median) | Total (95th percentile) | vs raw + LTTB |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Raw rows + LTTB | 515,789 | 1,000 | 20.6 kB | 643.9 ms | 647.0 ms | 677.6 ms | - |
+| Partitioned by day + LTTB | 515,789 | 1,000 | 20.6 kB | 631.3 ms | 634.7 ms | 662.9 ms | about the same |
+| Partitioned by server + LTTB | 515,789 | 1,000 | 20.6 kB | 160.4 ms | 163.5 ms | 183.9 ms | 4.0× faster |
+| TimescaleDB + LTTB | 515,789 | 1,000 | 20.6 kB | 110.1 ms | 113.1 ms | 123.7 ms | 5.7× faster |
+| Daily arrays + LTTB | 30 | 1,000 | 20.6 kB | 21.5 ms | 24.7 ms | 27.1 ms | 26× faster |
+| + Streaming | 30 | 1,000 | 20.6 kB | 20.7 ms | 22.1 ms | 25.3 ms | 29× faster |
+| + Packed bytes | 30 | 1,000 | 16.9 kB | 8.0 ms | 9.4 ms | 11.4 ms | 69× faster |
+
+</details>
+
+To run it yourself, [generate 30 days of data](#benchmark), then build the three copies. They need about 4.4 GB more:
+
+```sh
+go run ./cmd/generate -layouts
+go run ./cmd/api
+```
+
+And in a second terminal:
+
+```sh
+go run ./cmd/bench -modes raw_lttb,by_day,by_server,timescale,lttb,stream,packed
+```
+
+The TimescaleDB copy is skipped if the extension isn't in the database. In that case, leave `timescale` out of `-modes`. The results used TimescaleDB 2.32.0 on PostgreSQL 17.11, on the same machine and with the same method as [above](#results).
+
 ## How it works
 
 The same readings are stored three times here, so the modes can be compared. A real system needs only one of the two daily tables. Each mode takes a different path to the same chart. The numbers are for one server over 30 days.
@@ -206,7 +281,7 @@ The password is only for local use.
 go run ./cmd/generate
 ```
 
-The defaults are 7 days, 50 servers, one reading every 5 seconds, ending before 2026-12-01 (UTC). To replace data that is already there, add `-reset`, which drops only this project's five tables.
+The defaults are 7 days, 50 servers, one reading every 5 seconds, ending before 2026-12-01 (UTC). To replace data that is already there, add `-reset`, which drops only this project's tables, including the copies made by `-layouts`.
 
 ```sh
 go run ./cmd/generate -reset -days 2 -servers 5 -interval 30s -seed 7 -end 2026-12-01
@@ -245,7 +320,7 @@ curl 'http://127.0.0.1:8080/api/metrics?server=1&metric=cpu&from=2026-11-24T00:0
 | `server` | A server number from `/api/info` |
 | `metric` | `cpu`, `memory` or `response_ms` |
 | `from`, `to` | RFC 3339 times; `from` is included, `to` is not. Write a `+` offset as `%2B` |
-| `mode` | `raw` (one row per reading), `daily` (one row per day), `lttb` (daily, cut to at most 1000 points), `stream` (the same, while reading) or `packed` (streaming from packed bytes) |
+| `mode` | `raw` (one row per reading), `daily` (one row per day), `lttb` (daily, cut to at most 1000 points), `stream` (the same, while reading) or `packed` (streaming from packed bytes). For the [layout comparison](#what-about-partitioning-or-timescaledb): `raw_lttb`, `by_day`, `by_server` or `timescale` |
 
 The reply holds `times` (unix seconds) and `values` side by side, with missing readings left out, and `stats`: query and processing time, rows and points read, and points sent.
 
@@ -296,6 +371,7 @@ The tables, one per range, go to standard output and the progress to standard er
 | `-servers` | 5 | Servers to measure, spread evenly over all of them |
 | `-days` | `1,7,30` | Ranges, each ending where the data ends |
 | `-metric` | `cpu` | `cpu`, `memory` or `response_ms` |
+| `-modes` | the five main modes | Modes to measure, comma separated |
 
 It sends one request at a time over a reused connection, without compression, and rotates which mode goes first. Once per server and range it checks that raw and daily return the same points. Any failed request stops it.
 
@@ -337,6 +413,7 @@ PostgreSQL's own memory is not reported: its cache is shared by all modes, so a 
 | `readings_daily` | One row per server per day, one array per metric; a missing reading is NULL |
 | `readings_packed` | The same days as blocks of 2-byte numbers; a missing reading is -32768 |
 | `dataset` | One row describing what was generated |
+| `readings_by_day`, `readings_by_server`, `readings_timescale` | Optional copies of `readings` in other layouts, made by `-layouts` |
 
 ## Tests
 

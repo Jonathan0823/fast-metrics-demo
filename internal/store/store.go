@@ -27,7 +27,12 @@ var tables = []string{"servers", "readings", "readings_daily", "readings_packed"
 // arrays. Progress goes to out. With reset, the tables are dropped first.
 func Run(ctx context.Context, conn *pgx.Conn, cfg generator.Config, reset bool, out io.Writer) error {
 	if reset {
-		if _, err := conn.Exec(ctx, "DROP TABLE IF EXISTS "+strings.Join(tables, ", ")); err != nil {
+		// The copies made by Layouts would be stale, so they go too. The
+		// hypertable needs a statement of its own.
+		err := exec(ctx, conn,
+			"DROP TABLE IF EXISTS "+strings.Join(tables, ", ")+", "+byDay+", "+byServer,
+			"DROP TABLE IF EXISTS "+timescale)
+		if err != nil {
 			return fmt.Errorf("reset: %w", err)
 		}
 	}

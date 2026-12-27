@@ -2,7 +2,7 @@
 
 | Decision | Choice | Why | Tradeoff |
 |---|---|---|---|
-| Database | Plain PostgreSQL 17, in a Podman container | Common, and enough for this case study | Specialised time-series databases may be faster |
+| Database | Plain PostgreSQL 17, in a Podman container | Common, and enough for this case study | TimescaleDB reads raw rows faster and stores them smaller, but was slower than the daily tables here |
 | API | Go with Gin and pgx | Browsers can't query PostgreSQL directly, and LTTB needs somewhere to run | One more process than a static page |
 | Data size | 50 servers, every 5 seconds, 7 days for testing and 30 for results | Large enough to show the problem, still fits on a laptop | Smaller than many production datasets |
 | Daily table | One row per server per day, one array per metric | Far fewer rows to find and read | Changing one reading rewrites a whole array |

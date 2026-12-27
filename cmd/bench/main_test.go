@@ -34,6 +34,7 @@ func TestPercentile(t *testing.T) {
 }
 
 func TestRotateAndSpread(t *testing.T) {
+	modes := strings.Split(defaultModes, ",")
 	for round, want := range []string{
 		"raw daily lttb stream packed", "daily lttb stream packed raw", "lttb stream packed raw daily",
 		"stream packed raw daily lttb", "packed raw daily lttb stream", "raw daily lttb stream packed",
@@ -52,18 +53,21 @@ func TestRotateAndSpread(t *testing.T) {
 
 func TestFormatting(t *testing.T) {
 	for got, want := range map[string]string{
-		formatCount(7):       "7",
-		formatCount(1000):    "1,000",
-		formatCount(1234567): "1,234,567",
-		formatBytes(999):     "999 B",
-		formatBytes(12340):   "12.3 kB",
-		formatBytes(2500000): "2.50 MB",
-		versusRaw(100, 25):   "4.0× faster than raw",
-		versusRaw(100, 5):    "20× faster than raw",
-		versusRaw(100, 200):  "2.0× slower than raw",
-		versusRaw(100, 101):  "about the same as raw",
-		dayCount(1):          "1 day",
-		dayCount(30):         "30 days",
+		formatCount(7):          "7",
+		formatCount(1000):       "1,000",
+		formatCount(1234567):    "1,234,567",
+		formatBytes(999):        "999 B",
+		formatBytes(12340):      "12.3 kB",
+		formatBytes(2500000):    "2.50 MB",
+		versus("raw", 100, 25):  "4.0× faster than raw",
+		versus("raw", 100, 5):   "20× faster than raw",
+		versus("raw", 100, 200): "2.0× slower than raw",
+		versus("raw", 100, 101): "about the same as raw",
+		versus("lttb", 100, 50): "2.0× faster than lttb",
+		label("by_day"):         "Partitioned by day + LTTB",
+		label("lttb"):           "lttb",
+		dayCount(1):             "1 day",
+		dayCount(30):            "30 days",
 	} {
 		if got != want {
 			t.Errorf("got %q, want %q", got, want)
@@ -80,6 +84,7 @@ func TestFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"-url", "127.0.0.1:8080"}, {"-runs", "0"}, {"-warmup", "-1"}, {"-servers", "0"},
 		{"-days", ""}, {"-days", "0"}, {"-days", "1,1"}, {"-days", "week"}, {"-metric", "disk"}, {"extra"},
+		{"-modes", ""}, {"-modes", "raw,raw"}, {"-modes", "raw,fast"},
 	} {
 		if _, err := parseFlags(args, io.Discard); err == nil {
 			t.Errorf("%v was accepted", args)
@@ -92,6 +97,7 @@ type fakeAPI struct {
 	requests     []string // "server mode"
 	status       int      // status of lttb replies, if set
 	dailyDiffers bool
+	byDayDiffers bool
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +118,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value := 1.5
-	if mode == "daily" && f.dailyDiffers {
+	if mode == "daily" && f.dailyDiffers || mode == "by_day" && f.byDayDiffers {
 		value = 2
 	}
 	fmt.Fprintf(w, `{"times":[1],"values":[%g],"stats":{"query_ms":2.5,"rows_read":17280,"points_sent":1000}}`, value)
@@ -153,6 +159,26 @@ func TestRun(t *testing.T) {
 	}
 }
 
+func TestRunModes(t *testing.T) {
+	api := &fakeAPI{}
+	out, err := bench(t, context.Background(), api, "-runs", "1", "-warmup", "0", "-servers", "1", "-days", "1",
+		"-modes", "by_day, by_server,timescale,raw_lttb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"| vs Partitioned by day + LTTB |", "| Partitioned by day + LTTB |",
+		"| Partitioned by server + LTTB |", "| TimescaleDB + LTTB |", "| Raw rows + LTTB |"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	// The two checks, then one round.
+	want := "1 raw,1 daily,1 by_day,1 by_server,1 timescale,1 raw_lttb,1 by_day,1 by_server,1 timescale,1 raw_lttb"
+	if got := strings.Join(api.requests, ","); got != want {
+		t.Errorf("requests: got %s, want %s", got, want)
+	}
+}
+
 func TestRunFails(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -165,6 +191,7 @@ func TestRunFails(t *testing.T) {
 		"failing status":   {api: fakeAPI{status: 500}, want: "status 500"},
 		"redirect":         {api: fakeAPI{status: 302}, want: "status 302"},
 		"mismatch":         {api: fakeAPI{dailyDiffers: true}, want: "raw and daily differ"},
+		"layout mismatch":  {api: fakeAPI{byDayDiffers: true}, args: []string{"-modes", "lttb,by_day"}, want: "lttb and by_day differ"},
 		"range too long":   {args: []string{"-days", "1,31"}, want: "longer than the dataset"},
 		"too many servers": {args: []string{"-servers", "5"}, want: "only 4"},
 		"cancelled":        {ctx: cancelled, want: "context canceled"},

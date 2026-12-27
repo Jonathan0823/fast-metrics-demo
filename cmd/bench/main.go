@@ -21,8 +21,15 @@ import (
 	"time"
 )
 
-// modes are measured in this order; raw first, as the others are compared to it.
-var modes = []string{"raw", "daily", "lttb", "stream", "packed"}
+// defaultModes are measured in this order; raw first, as the others are compared
+// to it.
+const defaultModes = "raw,daily,lttb,stream,packed"
+
+// knownModes are all the modes of the API.
+var knownModes = []string{"raw", "daily", "lttb", "stream", "packed", "raw_lttb", "by_day", "by_server", "timescale"}
+
+// samePoints are the modes that must return identical points.
+var samePoints = []string{"lttb", "raw_lttb", "by_day", "by_server", "timescale"}
 
 const day = 24 * time.Hour
 
@@ -30,6 +37,7 @@ type config struct {
 	url, metric           string
 	runs, warmup, servers int
 	days                  []int
+	modes                 []string
 }
 
 func main() {
@@ -49,7 +57,7 @@ func main() {
 // parseFlags reads and checks the command line.
 func parseFlags(args []string, stderr io.Writer) (config, error) {
 	var c config
-	var days string
+	var days, modes string
 	flags := flag.NewFlagSet("bench", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.StringVar(&c.url, "url", "http://127.0.0.1:8080", "address of the running API")
@@ -58,6 +66,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	flags.IntVar(&c.servers, "servers", 5, "number of servers, spread evenly over the available ones")
 	flags.StringVar(&days, "days", "1,7,30", "ranges in days, comma separated")
 	flags.StringVar(&c.metric, "metric", "cpu", "cpu, memory or response_ms")
+	flags.StringVar(&modes, "modes", defaultModes, "modes to measure, comma separated: "+strings.Join(knownModes, ", "))
 	if err := flags.Parse(args); err != nil {
 		return c, err
 	}
@@ -84,6 +93,13 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 			return c, errors.New("-days must be different positive whole numbers, like 1,7,30")
 		}
 		c.days = append(c.days, n)
+	}
+	for _, mode := range strings.Split(modes, ",") {
+		mode = strings.TrimSpace(mode)
+		if !slices.Contains(knownModes, mode) || slices.Contains(c.modes, mode) {
+			return c, fmt.Errorf("-modes must be different names out of %s", strings.Join(knownModes, ", "))
+		}
+		c.modes = append(c.modes, mode)
 	}
 	return c, nil
 }
@@ -198,21 +214,51 @@ func (c client) verify(ctx context.Context, path func(mode string) string) error
 	return nil
 }
 
+// verifySame checks that the selected modes of samePoints agree.
+func (c client) verifySame(ctx context.Context, path func(mode string) string, modes []string) error {
+	var same []string
+	for _, mode := range modes {
+		if slices.Contains(samePoints, mode) {
+			same = append(same, mode)
+		}
+	}
+	if len(same) < 2 {
+		return nil
+	}
+	var first reply
+	for i, mode := range same {
+		var r reply
+		if _, _, err := c.getJSON(ctx, path(mode), &r); err != nil {
+			return err
+		}
+		if i == 0 {
+			first = r
+		} else if !slices.Equal(first.Times, r.Times) || !slices.Equal(first.Values, r.Values) {
+			return fmt.Errorf("%s and %s differ (%d and %d points): GET %s",
+				same[0], mode, len(first.Times), len(r.Times), path(mode))
+		}
+	}
+	return nil
+}
+
 // measure runs the warm-ups and the measured rounds for one server and range,
 // and adds the measured requests to samples.
 func (c client) measure(ctx context.Context, cfg config, path func(mode string) string, samples map[string][]sample) error {
 	if err := c.verify(ctx, path); err != nil {
 		return err
 	}
+	if err := c.verifySame(ctx, path, cfg.modes); err != nil {
+		return err
+	}
 	for range cfg.warmup {
-		for _, mode := range modes {
+		for _, mode := range cfg.modes {
 			if _, _, err := c.get(ctx, path(mode)); err != nil {
 				return err
 			}
 		}
 	}
 	for round := range cfg.runs {
-		for _, mode := range rotate(modes, round) {
+		for _, mode := range rotate(cfg.modes, round) {
 			var r reply
 			bytes, took, err := c.getJSON(ctx, path(mode), &r)
 			if err != nil {
@@ -274,7 +320,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				return err
 			}
 		}
-		report.WriteString(table(days, samples))
+		report.WriteString(table(days, cfg.modes, samples))
 	}
 
 	if err := ctx.Err(); err != nil {
